@@ -61,7 +61,8 @@ class SlateRepository(private val context: Context) {
     data class AppPreferences(
         val darkModeOverride: Boolean?, // null = follow system, true = dark, false = light
         val favourites: List<ToolPreset>,
-        val activeFavouriteIndex: Int
+        val activeFavouriteIndex: Int,
+        val handDrawEnabled: Boolean = false
     )
 
     suspend fun loadPreferences(): AppPreferences = withContext(Dispatchers.IO) {
@@ -70,7 +71,8 @@ class SlateRepository(private val context: Context) {
                 return@withLock AppPreferences(
                     darkModeOverride = false, // Near-white canvas by default per design spec
                     favourites = DefaultFavourites,
-                    activeFavouriteIndex = 0
+                    activeFavouriteIndex = 0,
+                    handDrawEnabled = false
                 )
             }
             try {
@@ -93,14 +95,20 @@ class SlateRepository(private val context: Context) {
                         val opacity = inp.readFloat()
                         favs.add(ToolPreset(tool, color, size, opacity))
                     }
+                    val handDraw = try {
+                        if (inp.available() > 0) inp.readBoolean() else false
+                    } catch (_: Exception) {
+                        false
+                    }
                     AppPreferences(
                         darkModeOverride = darkOverride,
                         favourites = if (favs.size == 3) favs else DefaultFavourites,
-                        activeFavouriteIndex = activeIdx.coerceIn(-1, 2)
+                        activeFavouriteIndex = activeIdx.coerceIn(-1, 2),
+                        handDrawEnabled = handDraw
                     )
                 }
             } catch (_: Exception) {
-                AppPreferences(false, DefaultFavourites, 0)
+                AppPreferences(false, DefaultFavourites, 0, false)
             }
         }
     }
@@ -125,6 +133,7 @@ class SlateRepository(private val context: Context) {
                         out.writeFloat(f.size)
                         out.writeFloat(f.opacity)
                     }
+                    out.writeBoolean(prefs.handDrawEnabled)
                 }
                 tmp.renameTo(prefsFile)
             } catch (_: Exception) {

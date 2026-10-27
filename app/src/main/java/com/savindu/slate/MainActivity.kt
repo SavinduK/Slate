@@ -101,7 +101,8 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                 onDeleteSlate = { id ->
                     viewModel.deleteSlateFromHome(id)
                 },
-                onToggleDarkMode = viewModel::toggleDarkMode
+                onToggleDarkMode = viewModel::toggleDarkMode,
+                onToggleHandDraw = viewModel::toggleHandDraw
             )
         }
 

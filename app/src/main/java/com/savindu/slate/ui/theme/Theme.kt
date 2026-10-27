@@ -30,54 +30,52 @@ data class SlatePalette(
     val canvasBackground: Color,
     val homeBackgroundTop: Color,
     val homeBackgroundBottom: Color,
-    val glassSurface: Color,
-    val glassSurfaceFallback: Color,
+    val glassTint: Color,
+    val glassPressedBrightenAlpha: Float,
     val glassBubbleActive: Color,
-    val glassBorderHighlight: Color,
-    val glassBorderShadow: Color,
-    val glassInnerGlow: Color,
-    val glassDropShadow: Color,
     val iconTint: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val accentGlow: Color
 )
 
-// Near-white calm solid canvas in light mode, with smokey-frosted Liquid Glass capsules
-// holding crisp 90% white thin-stroke icons and 12-18% luminous white specular frost.
+/**
+ * Light Board Liquid Glass Palette:
+ * - True clear white tint at 9% alpha (within 6-12% range), zero dark/gray opaque plastic!
+ * - Adaptive dark slate icons & text (#1C1F26 at 85% alpha = 0xD91C1F26)
+ * - Selected tool bubble: white at 22% alpha (0x38FFFFFF) + crisp rim highlight
+ */
 val LightSlatePalette = SlatePalette(
     isDark = false,
     canvasBackground = Color(0xFFF7F8FA),
-    homeBackgroundTop = Color(0xFFEDF1F7),
-    homeBackgroundBottom = Color(0xFFE2E8F2),
-    glassSurface = Color(0xAE202838), // Translucent smoked sapphire glass so 90% white icons pop cleanly over near-white canvas
-    glassSurfaceFallback = Color(0xCC1E2636),
-    glassBubbleActive = Color(0x47FFFFFF), // Brighter liquid glass bubble (28% white)
-    glassBorderHighlight = Color(0xB8FFFFFF), // Bright top-left specular highlight
-    glassBorderShadow = Color(0x24FFFFFF), // Fades toward bottom-right
-    glassInnerGlow = Color(0x29FFFFFF), // 16% white tint inner sheen
-    glassDropShadow = Color(0x280B1324),
-    iconTint = Color(0xE6FFFFFF), // White at 90% opacity as requested
-    textPrimary = Color(0xFF141923),
-    textSecondary = Color(0xFF5A6578),
+    homeBackgroundTop = Color(0xFFF3F6FB),
+    homeBackgroundBottom = Color(0xFFE8EEF7),
+    glassTint = Color.White.copy(alpha = 0.09f),
+    glassPressedBrightenAlpha = 0.14f,
+    glassBubbleActive = Color.White.copy(alpha = 0.22f),
+    iconTint = Color(0xFF1C1F26).copy(alpha = 0.85f),
+    textPrimary = Color(0xFF1C1F26).copy(alpha = 0.85f),
+    textSecondary = Color(0xFF1C1F26).copy(alpha = 0.58f),
     accentGlow = Color(0xFF5DA9FF)
 )
 
+/**
+ * Dark Board Liquid Glass Palette:
+ * - True clear white tint at 11% alpha (within 8-14% range), zero opaque gray!
+ * - Adaptive white icons & text (white at 92% alpha)
+ * - Selected tool bubble: white at 22% alpha + crisp rim highlight
+ */
 val DarkSlatePalette = SlatePalette(
     isDark = true,
     canvasBackground = Color(0xFF12151C),
     homeBackgroundTop = Color(0xFF0E121A),
     homeBackgroundBottom = Color(0xFF171D2B),
-    glassSurface = Color(0x29FFFFFF), // 16% white tint over dark canvas
-    glassSurfaceFallback = Color(0xD91D2432),
-    glassBubbleActive = Color(0x45FFFFFF),
-    glassBorderHighlight = Color(0x99FFFFFF),
-    glassBorderShadow = Color(0x18FFFFFF),
-    glassInnerGlow = Color(0x24FFFFFF),
-    glassDropShadow = Color(0x66000000),
-    iconTint = Color(0xE6FFFFFF), // White at 90% opacity
-    textPrimary = Color(0xFFF3F6FC),
-    textSecondary = Color(0xFF9AA5B8),
+    glassTint = Color.White.copy(alpha = 0.11f),
+    glassPressedBrightenAlpha = 0.14f,
+    glassBubbleActive = Color.White.copy(alpha = 0.22f),
+    iconTint = Color.White.copy(alpha = 0.92f),
+    textPrimary = Color.White.copy(alpha = 0.92f),
+    textSecondary = Color.White.copy(alpha = 0.62f),
     accentGlow = Color(0xFF70B5FF)
 )
 
@@ -87,9 +85,9 @@ private val LightColors = lightColorScheme(
     primary = Color(0xFF2563EB),
     onPrimary = Color.White,
     background = Color(0xFFF7F8FA),
-    onBackground = Color(0xFF141923),
+    onBackground = Color(0xFF1C1F26),
     surface = Color(0xFFF7F8FA),
-    onSurface = Color(0xFF141923),
+    onSurface = Color(0xFF1C1F26),
     surfaceVariant = Color(0xFFE6ECF5),
     onSurfaceVariant = Color(0xFF4F5B6E)
 )

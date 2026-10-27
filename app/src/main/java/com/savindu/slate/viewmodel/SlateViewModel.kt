@@ -43,7 +43,8 @@ enum class ActivePopover {
 data class HomeUiState(
     val slates: List<SlateSummary> = emptyList(),
     val isLoading: Boolean = true,
-    val darkMode: Boolean = false
+    val darkMode: Boolean = false,
+    val handDrawEnabled: Boolean = false
 )
 
 data class BoardUiState(
@@ -120,12 +121,18 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val prefs = repository.loadPreferences()
             val isDark = prefs.darkModeOverride ?: false
-            _homeState.update { it.copy(darkMode = isDark) }
+            _homeState.update {
+                it.copy(
+                    darkMode = isDark,
+                    handDrawEnabled = prefs.handDrawEnabled
+                )
+            }
             _boardState.update { state ->
                 val defaultInk = if (isDark) 0xFFF4F7FCL else 0xFF181C24L
                 state.copy(
                     favourites = prefs.favourites,
                     activeFavouriteIndex = prefs.activeFavouriteIndex,
+                    fingerDraws = prefs.handDrawEnabled,
                     penColor = defaultInk,
                     textColor = defaultInk
                 )
@@ -161,15 +168,23 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         persistPrefs()
     }
 
+    fun toggleHandDraw() {
+        val next = !_homeState.value.handDrawEnabled
+        _homeState.update { it.copy(handDrawEnabled = next) }
+        _boardState.update { it.copy(fingerDraws = next) }
+        persistPrefs()
+    }
+
     private fun persistPrefs() {
         val b = _boardState.value
-        val dark = _homeState.value.darkMode
+        val h = _homeState.value
         viewModelScope.launch {
             repository.savePreferences(
                 SlateRepository.AppPreferences(
-                    darkModeOverride = dark,
+                    darkModeOverride = h.darkMode,
                     favourites = b.favourites,
-                    activeFavouriteIndex = b.activeFavouriteIndex
+                    activeFavouriteIndex = b.activeFavouriteIndex,
+                    handDrawEnabled = h.handDrawEnabled
                 )
             )
         }
@@ -398,7 +413,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setFingerDraws(enabled: Boolean) {
+        _homeState.update { it.copy(handDrawEnabled = enabled) }
         _boardState.update { it.copy(fingerDraws = enabled) }
+        persistPrefs()
     }
 
     fun updateTextSettings(color: Long? = null, fontSize: Float? = null) {

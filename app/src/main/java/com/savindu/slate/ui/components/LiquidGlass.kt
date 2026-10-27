@@ -1,6 +1,13 @@
 package com.savindu.slate.ui.components
 
+import android.graphics.BlurMaskFilter
+import android.graphics.ColorFilter
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Outline as AndroidOutline
+import android.graphics.Paint as AndroidPaint
 import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
 import androidx.compose.animation.core.Spring
@@ -24,101 +31,314 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.savindu.slate.ui.theme.LocalSlatePalette
+import kotlin.math.roundToInt
 
 /**
- * Core Liquid Glass modifier:
- * - Translucent frosted tint (12-18% white sheen + smoked glass contrast layer on light canvas)
- * - Soft inner glow along top edge
- * - 1dp diagonal gradient border brighter at top-left (specular highlight) fading toward bottom-right
- * - Subtle drop shadow
- * - Fully rounded capsule/pill or circle geometry
+ * Holds a reference to the live GraphicsLayer capturing the underlying canvas/background,
+ * plus its root window origin so any floating Liquid Glass element can sample & blur
+ * the exact pixels directly underneath itself!
+ */
+@Stable
+class LiquidGlassBackdropState(
+    val contentLayer: GraphicsLayer
+) {
+    var rootOffset by mutableStateOf(Offset.Zero)
+}
+
+val LocalLiquidGlassBackdrop = staticCompositionLocalOf<LiquidGlassBackdropState?> { null }
+
+@Composable
+fun rememberLiquidGlassBackdrop(): LiquidGlassBackdropState {
+    val graphicsLayer = rememberGraphicsLayer()
+    return remember(graphicsLayer) { LiquidGlassBackdropState(graphicsLayer) }
+}
+
+/**
+ * Records the Composable content into [backdropState.contentLayer] while still drawing it normally
+ * to the screen, enabling floating Liquid Glass capsules above it to draw a blurred + saturated
+ * copy of the live content underneath.
+ */
+fun Modifier.liquidGlassBackdropSource(backdropState: LiquidGlassBackdropState): Modifier {
+    return this
+        .onGloballyPositioned { coords ->
+            backdropState.rootOffset = coords.boundsInRoot().topLeft
+        }
+        .drawWithContent {
+            backdropState.contentLayer.record {
+                this@drawWithContent.drawContent()
+            }
+            drawLayer(backdropState.contentLayer)
+        }
+}
+
+@Composable
+fun ProvideLiquidGlassBackdrop(
+    backdropState: LiquidGlassBackdropState,
+    content: @Composable () -> Unit
+) {
+    CompositionLocalProvider(LocalLiquidGlassBackdrop provides backdropState, content = content)
+}
+
+/**
+ * Reusable `Modifier.liquidGlass(shape)` implementing true optical Liquid Glass:
+ *
+ * 1. REAL TRANSPARENCY:
+ *    - Nearly clear white tint: 9% alpha in light mode (6-12%), 11% alpha in dark mode (8-14%).
+ *    - Never uses any gray or dark opaque fill.
+ *
+ * 2. REAL BACKDROP BLUR:
+ *    - Android 12+ (API 31+): Draws the live background `GraphicsLayer` into an offscreen
+ *      `RenderNode` clipped to [shape], applying `RenderEffect.createBlurEffect` (20dp radius)
+ *      chained with a `ColorMatrixColorFilter` saturation boost (1.42x) so strokes, images, and
+ *      colors passing beneath the toolbar look vivid and genuinely frosted.
+ *    - Below API 31: Falls back cleanly to a 10% white tint with a soft vertical gradient.
+ *
+ * 3. GLASS EDGES, SPECULAR LIGHT & SOFT DROP SHADOW:
+ *    - Very soft drop shadow (blur 24dp, y-offset 8dp, black at 11% alpha) drawn outside the clip.
+ *    - Thin inner highlight across the top 40% of the shape (white at 15% alpha -> transparent).
+ *    - 1dp specular border: white at 70% alpha at top-left, fading to 5% alpha in the middle,
+ *      with a faint 25% highlight at the bottom-right.
  */
 @Composable
 fun Modifier.liquidGlass(
     shape: Shape = CircleShape,
-    cornerRadius: Dp = 50.dp,
-    elevation: Dp = 10.dp,
+    brightenAlpha: Float = 0f,
     surfaceColorOverride: Color? = null
 ): Modifier {
     val palette = LocalSlatePalette.current
-    val baseFill = surfaceColorOverride ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        palette.glassSurface
-    } else {
-        palette.glassSurfaceFallback
+    val backdrop = LocalLiquidGlassBackdrop.current
+
+    var elementOffsetInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    // Cache Android 12+ RenderNode with chained Blur (20dp) + Saturation Boost (1.42f)
+    val blurNodeHolder = remember { BlurRenderNodeHolder() }
+    val shadowPaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.FILL
+        }
     }
 
-    val borderBrush = Brush.linearGradient(
-        colors = listOf(
-            palette.glassBorderHighlight,
-            palette.glassInnerGlow,
-            palette.glassBorderShadow
-        ),
-        start = Offset(0f, 0f),
-        end = Offset(420f, 420f)
-    )
+    val baseTint = surfaceColorOverride ?: palette.glassTint
+    val effectiveTintAlpha = (baseTint.alpha + brightenAlpha).coerceIn(0f, 0.45f)
+    val effectiveTint = baseTint.copy(alpha = effectiveTintAlpha)
 
-    val innerSheenBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.18f),
-            Color.White.copy(alpha = 0.05f),
-            Color.Transparent
+    val borderBrush = Brush.linearGradient(
+        colorStops = arrayOf(
+            0.0f to Color.White.copy(alpha = (0.70f + brightenAlpha * 0.5f).coerceAtMost(0.95f)),
+            0.52f to Color.White.copy(alpha = 0.05f),
+            1.0f to Color.White.copy(alpha = (0.25f + brightenAlpha * 0.35f).coerceAtMost(0.60f))
         )
     )
 
     return this
-        .shadow(
-            elevation = elevation,
-            shape = shape,
-            ambientColor = palette.glassDropShadow,
-            spotColor = palette.glassDropShadow
-        )
-        .clip(shape)
-        .background(baseFill, shape)
-        .drawWithContent {
-            // Subtle top specular inner glow
-            drawRect(brush = innerSheenBrush)
-            drawContent()
-            // Soft inner specular rim
-            val cr = cornerRadius.toPx().coerceAtMost(size.minDimension / 2f)
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.24f),
-                        Color.Transparent
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(size.width * 0.65f, size.height * 0.65f)
-                ),
-                cornerRadius = CornerRadius(cr, cr),
-                style = Stroke(width = 1.2.dp.toPx())
-            )
+        .onGloballyPositioned { coords ->
+            elementOffsetInRoot = coords.boundsInRoot().topLeft
         }
+        // Step A: Soft, low-opacity floating drop shadow (blur 24dp, y-offset 8dp, black at 11% alpha)
+        // Rendered BEFORE clipping so the shadow radiates softly outside the glass capsule!
+        .drawBehind {
+            if (size.width > 1f && size.height > 1f) {
+                val blurPx = 24.dp.toPx()
+                val dyPx = 8.dp.toPx()
+                val shadowColor = Color.Black.copy(alpha = if (palette.isDark) 0.12f else 0.10f).toArgb()
+                shadowPaint.color = shadowColor
+                shadowPaint.maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+
+                val outline = shape.createOutline(size, layoutDirection, this)
+                drawContext.canvas.nativeCanvas.apply {
+                    save()
+                    translate(0f, dyPx)
+                    when (outline) {
+                        is Outline.Rounded -> {
+                            val rr = outline.roundRect
+                            drawRoundRect(
+                                rr.left,
+                                rr.top,
+                                rr.right,
+                                rr.bottom,
+                                rr.topLeftCornerRadius.x,
+                                rr.topLeftCornerRadius.y,
+                                shadowPaint
+                            )
+                        }
+                        is Outline.Rectangle -> {
+                            val r = outline.rect
+                            drawRect(r.left, r.top, r.right, r.bottom, shadowPaint)
+                        }
+                        is Outline.Generic -> {
+                            drawPath(outline.path.asAndroidPath(), shadowPaint)
+                        }
+                    }
+                    restore()
+                }
+            }
+        }
+        // Step B: Clip to capsule/circle/rounded shape & render real frosted backdrop + glass light
+        .clip(shape)
+        .drawWithContent {
+            val w = size.width
+            val h = size.height
+
+            if (w > 1f && h > 1f) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdrop != null) {
+                    // Android 12+ Real Backdrop Blur (20dp radius) + Vivid Saturation Boost (1.42)
+                    val relX = elementOffsetInRoot.x - backdrop.rootOffset.x
+                    val relY = elementOffsetInRoot.y - backdrop.rootOffset.y
+                    val blurRadiusPx = 20.dp.toPx()
+
+                    blurNodeHolder.drawBlurredBackdrop(
+                        drawScope = this,
+                        backdropLayer = backdrop.contentLayer,
+                        relX = relX,
+                        relY = relY,
+                        width = w.roundToInt().coerceAtLeast(1),
+                        height = h.roundToInt().coerceAtLeast(1),
+                        blurRadiusPx = blurRadiusPx,
+                        saturation = 1.42f
+                    )
+
+                    // Clear translucent white glass fill (6-12% light / 8-14% dark)
+                    drawRect(color = effectiveTint)
+                } else {
+                    // Below API 31 (or when no backdrop source provided):
+                    // 10% white tint with a soft vertical gradient and zero opaque gray
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = (0.13f + brightenAlpha).coerceAtMost(0.42f)),
+                                Color.White.copy(alpha = (0.07f + brightenAlpha * 0.6f).coerceAtMost(0.32f))
+                            )
+                        )
+                    )
+                }
+
+                // Subtle curved-glass inner highlight across the top 40% at ~15% white alpha
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = (0.15f + brightenAlpha * 0.4f).coerceAtMost(0.40f)),
+                            Color.Transparent
+                        ),
+                        startY = 0f,
+                        endY = h * 0.40f
+                    ),
+                    size = Size(w, h * 0.40f)
+                )
+            }
+
+            drawContent()
+        }
+        // Step C: 1dp Specular Rim Border (70% top-left -> 5% middle -> 25% bottom-right)
         .border(width = 1.dp, brush = borderBrush, shape = shape)
 }
 
 /**
- * Applies Android 12+ RenderEffect blur to a background layer when a full-screen dialog/popover
- * frosts the underlying content, with clean no-op fallback on Android 8-11.
+ * Helper class encapsulating Android 12+ `RenderNode` + `RenderEffect` so class verification
+ * stays clean across minSdk 26-30 while delivering hardware-accelerated frosted glass on API 31+.
+ */
+private class BlurRenderNodeHolder {
+    private var renderNodeObj: Any? = null
+    private var lastBlurPx: Float = -1f
+    private var lastSaturation: Float = -1f
+
+    fun drawBlurredBackdrop(
+        drawScope: DrawScope,
+        backdropLayer: GraphicsLayer,
+        relX: Float,
+        relY: Float,
+        width: Int,
+        height: Int,
+        blurRadiusPx: Float,
+        saturation: Float
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+
+        val node = (renderNodeObj as? RenderNode) ?: RenderNode("LiquidGlassBlur").also {
+            renderNodeObj = it
+        }
+
+        if (lastBlurPx != blurRadiusPx || lastSaturation != saturation) {
+            val blurEffect = AndroidRenderEffect.createBlurEffect(
+                blurRadiusPx,
+                blurRadiusPx,
+                Shader.TileMode.CLAMP
+            )
+            val cm = ColorMatrix().apply { setSaturation(saturation) }
+            val satFilter: ColorFilter = ColorMatrixColorFilter(cm)
+            val chained = AndroidRenderEffect.createColorFilterEffect(satFilter, blurEffect)
+            node.setRenderEffect(chained)
+            lastBlurPx = blurRadiusPx
+            lastSaturation = saturation
+        }
+
+        node.setPosition(0, 0, width, height)
+        val recCanvas = node.beginRecording(width, height)
+        try {
+            // Record the exact slice of the canvas GraphicsLayer beneath this control
+            val prevCanvas = drawScope.drawContext.canvas
+            val prevSize = drawScope.drawContext.size
+            val composeRecCanvas = androidx.compose.ui.graphics.Canvas(recCanvas)
+            drawScope.drawContext.canvas = composeRecCanvas
+            drawScope.drawContext.size = Size(width.toFloat(), height.toFloat())
+            try {
+                composeRecCanvas.save()
+                composeRecCanvas.translate(-relX, -relY)
+                drawScope.drawLayer(backdropLayer)
+                composeRecCanvas.restore()
+            } finally {
+                drawScope.drawContext.canvas = prevCanvas
+                drawScope.drawContext.size = prevSize
+            }
+        } finally {
+            node.endRecording()
+        }
+
+        if (drawScope.drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+            drawScope.drawContext.canvas.nativeCanvas.drawRenderNode(node)
+        }
+    }
+}
+
+/**
+ * Applies Android 12+ RenderEffect blur to a full container layer (e.g., behind modals),
+ * with clean no-op fallback on Android 8-11.
  */
 fun Modifier.backdropBlurIfSupported(radiusPx: Float): Modifier {
     if (radiusPx <= 0.5f) return this
@@ -136,7 +356,9 @@ fun Modifier.backdropBlurIfSupported(radiusPx: Float): Modifier {
 }
 
 /**
- * Spring scale-down press micro-interaction for Liquid Glass capsules and buttons.
+ * Circular Liquid Glass Button:
+ * - Scales to 0.94 with a spring on press and brightens the glass tint briefly.
+ * - Uses adaptive icon tint (#1C1F26@85% on light board, White@92% on dark board).
  */
 @Composable
 fun GlassCircleButton(
@@ -145,7 +367,7 @@ fun GlassCircleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
-    iconSize: Dp = 20.dp,
+    iconSize: Dp = 24.dp,
     enabled: Boolean = true,
     active: Boolean = false,
     testTagName: String? = null
@@ -153,13 +375,19 @@ fun GlassCircleButton(
     val palette = LocalSlatePalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.90f else 1f,
+        targetValue = if (isPressed && enabled) 0.94f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "glassCircleScale"
+    )
+    val pressBrighten by animateFloatAsState(
+        targetValue = if (isPressed && enabled) palette.glassPressedBrightenAlpha else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "glassCircleBrighten"
     )
 
     val tagMod = if (testTagName != null) Modifier.testTag(testTagName) else Modifier
@@ -172,11 +400,11 @@ fun GlassCircleButton(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                alpha = if (enabled) 1f else 0.42f
+                alpha = if (enabled) 1f else 0.38f
             }
             .liquidGlass(
                 shape = CircleShape,
-                cornerRadius = size / 2,
+                brightenAlpha = pressBrighten,
                 surfaceColorOverride = if (active) palette.glassBubbleActive else null
             )
             .clickable(
@@ -191,14 +419,14 @@ fun GlassCircleButton(
             icon = icon,
             contentDescription = contentDescription,
             size = iconSize,
-            tint = if (active) Color.White else palette.iconTint
+            tint = palette.iconTint
         )
     }
 }
 
 /**
- * Individual button inside a shared Liquid Glass capsule (e.g. Share, Import, New, Undo, Redo).
- * Maintains >= 48dp accessible touch target and spring scale-down feedback.
+ * Individual button inside a shared Liquid Glass capsule (e.g. Undo, Redo, Import, Share, New).
+ * Scales to 0.94 on press and flashes a soft luminous highlight bubble.
  */
 @Composable
 fun GlassCapsuleIconButton(
@@ -208,20 +436,30 @@ fun GlassCapsuleIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     isActive: Boolean = false,
-    buttonSize: Dp = 44.dp,
-    iconSize: Dp = 20.dp,
+    buttonSize: Dp = 42.dp,
+    iconSize: Dp = 23.dp,
     testTagName: String? = null
 ) {
     val palette = LocalSlatePalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.88f else 1f,
+        targetValue = if (isPressed && enabled) 0.94f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "capsuleBtnScale"
+    )
+    val pressAlpha by animateFloatAsState(
+        targetValue = when {
+            isPressed && enabled -> 0.28f
+            isActive -> 0.22f
+            else -> 0f
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "capsuleBtnGlow"
     )
 
     val tagMod = if (testTagName != null) Modifier.testTag(testTagName) else Modifier
@@ -229,11 +467,11 @@ fun GlassCapsuleIconButton(
     Box(
         modifier = modifier
             .then(tagMod)
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                alpha = if (enabled) 1f else 0.38f
+                alpha = if (enabled) 1f else 0.34f
             }
             .clickable(
                 interactionSource = interactionSource,
@@ -247,14 +485,18 @@ fun GlassCapsuleIconButton(
             modifier = Modifier
                 .size(buttonSize)
                 .then(
-                    if (isActive) {
+                    if (pressAlpha > 0.01f) {
                         Modifier
                             .clip(CircleShape)
-                            .background(palette.glassBubbleActive)
+                            .background(Color.White.copy(alpha = pressAlpha))
                             .border(
                                 1.dp,
                                 Brush.linearGradient(
-                                    listOf(Color.White.copy(alpha = 0.65f), Color.White.copy(alpha = 0.12f))
+                                    colorStops = arrayOf(
+                                        0.0f to Color.White.copy(alpha = 0.72f),
+                                        0.5f to Color.White.copy(alpha = 0.08f),
+                                        1.0f to Color.White.copy(alpha = 0.28f)
+                                    )
                                 ),
                                 CircleShape
                             )
@@ -268,36 +510,38 @@ fun GlassCapsuleIconButton(
                 icon = icon,
                 contentDescription = contentDescription,
                 size = iconSize,
-                tint = if (isActive) Color.White else palette.iconTint
+                tint = palette.iconTint
             )
         }
     }
 }
 
 /**
- * Liquid Glass container capsule (fully rounded pill or generously rounded popover).
+ * Liquid Glass container capsule using `Modifier.liquidGlass(shape)`.
  */
 @Composable
 fun GlassCapsule(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 999.dp,
-    elevation: Dp = 12.dp,
+    brightenAlpha: Float = 0f,
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = if (cornerRadius >= 500.dp) CircleShape else RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier.liquidGlass(
             shape = shape,
-            cornerRadius = cornerRadius,
-            elevation = elevation
+            brightenAlpha = brightenAlpha
         ),
         content = content
     )
 }
 
 /**
- * Top-center 4-tool Liquid Glass Capsule with a brighter glass "bubble" that slides smoothly
- * between tools using a spring animation!
+ * Top-center 4-tool Liquid Glass Capsule:
+ * - Selected tool gets a lighter clear glass bubble (white at 22% alpha + its own specular rim highlight)
+ *   that slides smoothly between tools with a spring animation.
+ * - Adaptive icon colors (#1C1F26@85% on light board, White@92% on dark board).
+ * - Scales to 0.94 on press and brightens briefly.
  */
 @Composable
 fun SlidingToolGlassCapsule(
@@ -322,11 +566,10 @@ fun SlidingToolGlassCapsule(
 
     GlassCapsule(
         modifier = modifier,
-        cornerRadius = 999.dp,
-        elevation = 14.dp
+        cornerRadius = 999.dp
     ) {
         Box(modifier = Modifier.padding(pad)) {
-            // Sliding brighter glass bubble behind the active tool
+            // Sliding lighter clear glass bubble (white at 22% alpha + own specular rim highlight)
             Box(
                 modifier = Modifier
                     .offset(x = bubbleOffsetX)
@@ -334,12 +577,15 @@ fun SlidingToolGlassCapsule(
                     .clip(CircleShape)
                     .background(palette.glassBubbleActive)
                     .drawWithContent {
+                        // Top 40% curved inner sheen on the bubble
                         drawRect(
-                            Brush.radialGradient(
+                            brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.28f),
+                                    Color.White.copy(alpha = 0.20f),
                                     Color.Transparent
-                                )
+                                ),
+                                startY = 0f,
+                                endY = size.height * 0.45f
                             )
                         )
                         drawContent()
@@ -347,9 +593,10 @@ fun SlidingToolGlassCapsule(
                     .border(
                         width = 1.dp,
                         brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.85f),
-                                Color.White.copy(alpha = 0.15f)
+                            colorStops = arrayOf(
+                                0.0f to Color.White.copy(alpha = 0.80f),
+                                0.5f to Color.White.copy(alpha = 0.10f),
+                                1.0f to Color.White.copy(alpha = 0.32f)
                             )
                         ),
                         shape = CircleShape
@@ -361,12 +608,17 @@ fun SlidingToolGlassCapsule(
                     val interactionSource = remember { MutableInteractionSource() }
                     val isPressed by interactionSource.collectIsPressedAsState()
                     val pressScale by animateFloatAsState(
-                        targetValue = if (isPressed) 0.86f else 1f,
+                        targetValue = if (isPressed) 0.94f else 1f,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioMediumBouncy,
                             stiffness = Spring.StiffnessMedium
                         ),
                         label = "toolPressScale"
+                    )
+                    val pressGlow by animateFloatAsState(
+                        targetValue = if (isPressed) 0.16f else 0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "toolPressGlow"
                     )
                     val isSelected = index == selectedIndex
 
@@ -378,6 +630,8 @@ fun SlidingToolGlassCapsule(
                                 scaleX = pressScale
                                 scaleY = pressScale
                             }
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = pressGlow))
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = null,
@@ -388,9 +642,13 @@ fun SlidingToolGlassCapsule(
                         SlateVectorIcon(
                             icon = icon,
                             contentDescription = desc,
-                            size = 21.dp,
-                            tint = if (isSelected) Color.White else palette.iconTint.copy(alpha = 0.85f),
-                            strokeWidthDp = if (isSelected) 1.85.dp else 1.55.dp
+                            size = 24.dp,
+                            tint = if (isSelected) {
+                                if (palette.isDark) Color.White else Color(0xFF1C1F26)
+                            } else {
+                                palette.iconTint
+                            },
+                            strokeWidthDp = if (isSelected) 1.95.dp else 1.65.dp
                         )
                     }
                 }
@@ -400,7 +658,7 @@ fun SlidingToolGlassCapsule(
 }
 
 /**
- * Pressable Liquid Glass Pill button with custom spring scale-down and optional long-press.
+ * Pressable Liquid Glass Pill button with 0.94 spring scale-down and tint brightening on press.
  */
 @Composable
 fun GlassPillButton(
@@ -413,6 +671,7 @@ fun GlassPillButton(
     val palette = LocalSlatePalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.94f else 1f,
         animationSpec = spring(
@@ -420,6 +679,11 @@ fun GlassPillButton(
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "pillScale"
+    )
+    val pressBrighten by animateFloatAsState(
+        targetValue = if (isPressed) palette.glassPressedBrightenAlpha else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "pillBrighten"
     )
 
     val clickMod = if (onLongClick != null) {
@@ -446,7 +710,7 @@ fun GlassPillButton(
             }
             .liquidGlass(
                 shape = CircleShape,
-                cornerRadius = 999.dp,
+                brightenAlpha = pressBrighten,
                 surfaceColorOverride = if (active) palette.glassBubbleActive else null
             )
             .then(clickMod),

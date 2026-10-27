@@ -22,13 +22,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,11 +67,12 @@ import com.savindu.slate.ui.components.GlassPillButton
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.liquidGlass
-import com.savindu.slate.viewmodel.ActivePopover
+import com.savindu.slate.ui.theme.LocalSlatePalette
 import kotlin.math.roundToInt
 
 /**
- * Animated Liquid Glass popover wrapper that morphs and expands smoothly from the top capsule.
+ * Animated Liquid Glass popover wrapper using `Modifier.liquidGlass(shape)`
+ * so canvas strokes, text, and images behind the popover visibly frost and refract through.
  */
 @Composable
 fun LiquidPopoverContainer(
@@ -86,7 +85,7 @@ fun LiquidPopoverContainer(
         visible = visible,
         enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
             scaleIn(
-                initialScale = 0.84f,
+                initialScale = 0.88f,
                 transformOrigin = transformOrigin,
                 animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMediumLow)
             ) +
@@ -96,7 +95,7 @@ fun LiquidPopoverContainer(
             ),
         exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
             scaleOut(
-                targetScale = 0.88f,
+                targetScale = 0.90f,
                 transformOrigin = transformOrigin,
                 animationSpec = spring(stiffness = Spring.StiffnessMedium)
             ) +
@@ -105,12 +104,8 @@ fun LiquidPopoverContainer(
     ) {
         Box(
             modifier = Modifier
-                .widthIn(min = 270.dp, max = 330.dp)
-                .liquidGlass(
-                    shape = RoundedCornerShape(30.dp),
-                    cornerRadius = 30.dp,
-                    elevation = 18.dp
-                )
+                .widthIn(min = 272.dp, max = 332.dp)
+                .liquidGlass(shape = RoundedCornerShape(30.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -136,23 +131,22 @@ fun BrushSettingsGlassPopover(
     colorArgb: Long,
     size: Float,
     opacity: Float,
-    fingerDraws: Boolean,
     onColorChange: (Long) -> Unit,
     onSizeChange: (Float) -> Unit,
-    onOpacityChange: (Float) -> Unit,
-    onToggleFingerDraws: (Boolean) -> Unit
+    onOpacityChange: (Float) -> Unit
 ) {
+    val palette = LocalSlatePalette.current
     var showCustomSpectrum by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Live Stroke Preview Capsule
+        // Live Stroke Preview Capsule (pure glass tint, never gray)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(56.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                .background(Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.14f))
+                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Canvas(
@@ -198,12 +192,12 @@ fun BrushSettingsGlassPopover(
                 Text(
                     text = stringResource(R.string.label_size),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.85f)
+                    color = palette.textSecondary
                 )
                 Text(
                     text = "${size.roundToInt()} px",
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White
+                    color = palette.textPrimary
                 )
             }
             GlassSlider(
@@ -223,12 +217,12 @@ fun BrushSettingsGlassPopover(
                 Text(
                     text = stringResource(R.string.label_opacity),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.85f)
+                    color = palette.textSecondary
                 )
                 Text(
                     text = "${(opacity * 100).roundToInt()}%",
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White
+                    color = palette.textPrimary
                 )
             }
             GlassSlider(
@@ -253,34 +247,6 @@ fun BrushSettingsGlassPopover(
                 onColorPicked = onColorChange
             )
         }
-
-        // Subtle Stylus vs Touch input pill (Default: Finger Scrolls & Stylus Draws; optional Finger Draw for non-stylus phones)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.10f))
-                .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            EraserModeChip(
-                label = "Stylus Only",
-                selected = !fingerDraws,
-                onClick = { onToggleFingerDraws(false) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("input_mode_stylus")
-            )
-            EraserModeChip(
-                label = "Finger Draw",
-                selected = fingerDraws,
-                onClick = { onToggleFingerDraws(true) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("input_mode_finger")
-            )
-        }
     }
 }
 
@@ -296,6 +262,8 @@ fun EraserSettingsGlassPopover(
     onSizeChange: (Float) -> Unit,
     onModeChange: (EraserMode) -> Unit
 ) {
+    val palette = LocalSlatePalette.current
+
     Column(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -305,12 +273,12 @@ fun EraserSettingsGlassPopover(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                .background(Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.14f))
+                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            EraserModeChip(
+            GlassSegmentChip(
                 label = stringResource(R.string.eraser_area),
                 selected = eraserMode == EraserMode.AREA,
                 onClick = { onModeChange(EraserMode.AREA) },
@@ -318,7 +286,7 @@ fun EraserSettingsGlassPopover(
                     .weight(1f)
                     .testTag("eraser_mode_area")
             )
-            EraserModeChip(
+            GlassSegmentChip(
                 label = stringResource(R.string.eraser_line),
                 selected = eraserMode == EraserMode.LINE,
                 onClick = { onModeChange(EraserMode.LINE) },
@@ -334,19 +302,20 @@ fun EraserSettingsGlassPopover(
                 .fillMaxWidth()
                 .height(64.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f)),
+                .background(Color.White.copy(alpha = if (palette.isDark) 0.06f else 0.12f))
+                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.size(60.dp)) {
                 val r = (eraserSize * 0.5f).coerceIn(4f, 28f)
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.22f),
+                    color = palette.iconTint.copy(alpha = 0.14f),
                     radius = r
                 )
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.90f),
+                    color = palette.iconTint,
                     radius = r,
-                    style = Stroke(width = 1.5.dp.toPx())
+                    style = Stroke(width = 1.6.dp.toPx())
                 )
             }
         }
@@ -360,12 +329,12 @@ fun EraserSettingsGlassPopover(
                 Text(
                     text = stringResource(R.string.label_size),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.85f)
+                    color = palette.textSecondary
                 )
                 Text(
                     text = "${eraserSize.roundToInt()} px",
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White
+                    color = palette.textPrimary
                 )
             }
             GlassSlider(
@@ -379,17 +348,34 @@ fun EraserSettingsGlassPopover(
 }
 
 @Composable
-private fun EraserModeChip(
+private fun GlassSegmentChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalSlatePalette.current
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = 40.dp)
             .clip(CircleShape)
-            .background(if (selected) Color.White.copy(alpha = 0.30f) else Color.Transparent)
+            .background(if (selected) palette.glassBubbleActive else Color.Transparent)
+            .then(
+                if (selected) {
+                    Modifier.border(
+                        1.dp,
+                        Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.72f),
+                                Color.White.copy(alpha = 0.18f)
+                            )
+                        ),
+                        CircleShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center
@@ -399,7 +385,7 @@ private fun EraserModeChip(
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
             ),
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f)
+            color = if (selected) palette.textPrimary else palette.textSecondary
         )
     }
 }
@@ -415,6 +401,7 @@ fun TextSettingsGlassPopover(
     onColorChange: (Long) -> Unit,
     onSizeChange: (Float) -> Unit
 ) {
+    val palette = LocalSlatePalette.current
     var showCustom by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -425,12 +412,12 @@ fun TextSettingsGlassPopover(
             Text(
                 text = stringResource(R.string.label_size),
                 style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.85f)
+                color = palette.textSecondary
             )
             Text(
                 text = "${fontSize.roundToInt()} pt",
                 style = MaterialTheme.typography.labelMedium,
-                color = Color.White
+                color = palette.textPrimary
             )
         }
         GlassSlider(
@@ -491,25 +478,26 @@ fun ImportImageGlassPopover(
 fun ShareExportGlassPopover(
     onExportShare: (solidBackground: Boolean) -> Unit
 ) {
+    val palette = LocalSlatePalette.current
     var solidBg by remember { mutableStateOf(true) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
             text = stringResource(R.string.share_title),
             style = MaterialTheme.typography.titleMedium,
-            color = Color.White
+            color = palette.textPrimary
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                .background(Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.14f))
+                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            EraserModeChip(
+            GlassSegmentChip(
                 label = stringResource(R.string.share_bg_solid),
                 selected = solidBg,
                 onClick = { solidBg = true },
@@ -517,7 +505,7 @@ fun ShareExportGlassPopover(
                     .weight(1f)
                     .testTag("share_mode_solid")
             )
-            EraserModeChip(
+            GlassSegmentChip(
                 label = stringResource(R.string.share_bg_transparent),
                 selected = !solidBg,
                 onClick = { solidBg = false },
@@ -542,13 +530,13 @@ fun ShareExportGlassPopover(
                 SlateVectorIcon(
                     icon = SlateIconType.SHARE,
                     contentDescription = null,
-                    size = 18.dp,
-                    tint = Color.White
+                    size = 21.dp,
+                    tint = palette.iconTint
                 )
                 Text(
                     text = stringResource(R.string.share_export_button),
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                    color = Color.White
+                    color = palette.textPrimary
                 )
             }
         }
@@ -562,14 +550,15 @@ private fun GlassPopoverActionRow(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val palette = LocalSlatePalette.current
     Row(
         modifier = Modifier
             .testTag(testTag)
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.13f))
-            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+            .background(Color.White.copy(alpha = if (palette.isDark) 0.09f else 0.18f))
+            .border(1.dp, Color.White.copy(alpha = 0.40f), CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -578,23 +567,22 @@ private fun GlassPopoverActionRow(
         SlateVectorIcon(
             icon = icon,
             contentDescription = null,
-            size = 19.dp,
-            tint = Color.White
+            size = 22.dp,
+            tint = palette.iconTint
         )
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = Color.White
+            color = palette.textPrimary
         )
     }
 }
 
 /**
  * Right-edge slim vertical Liquid Glass Favourites Capsule holding 3 preset slots.
- * - Shows a circle preview of saved Pen or Highlighter (color, scaled size, opacity)
- * - Tap to instantly switch to preset
- * - Long-press to save current Pen/Highlighter settings into that slot
- * - Small luminous ring around the active slot
+ * - Uses `GlassCapsule` (`Modifier.liquidGlass`) for authentic transparent frosted glass.
+ * - Tap to instantly switch to preset; long-press to save current Pen/Highlighter into slot.
+ * - Small adaptive ring around the active slot.
  */
 @Composable
 fun FavouritesVerticalGlassCapsule(
@@ -604,10 +592,11 @@ fun FavouritesVerticalGlassCapsule(
     onSaveSlot: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalSlatePalette.current
+
     GlassCapsule(
         modifier = modifier.testTag("favourites_capsule"),
-        cornerRadius = 999.dp,
-        elevation = 14.dp
+        cornerRadius = 999.dp
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
@@ -618,19 +607,26 @@ fun FavouritesVerticalGlassCapsule(
                 val isSelected = index == activeIndex
                 var pressed by remember { mutableStateOf(false) }
                 val scale by animateFloatAsState(
-                    targetValue = if (pressed) 0.85f else 1f,
+                    targetValue = if (pressed) 0.94f else 1f,
                     animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                     label = "favSlotScale"
+                )
+                val pressGlow by animateFloatAsState(
+                    targetValue = if (pressed) 0.18f else 0f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "favSlotGlow"
                 )
 
                 Box(
                     modifier = Modifier
                         .testTag("favourite_slot_$index")
-                        .size(44.dp)
+                        .size(46.dp)
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
                         }
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = pressGlow))
                         .pointerInput(index, preset) {
                             detectTapGestures(
                                 onPress = {
@@ -644,25 +640,25 @@ fun FavouritesVerticalGlassCapsule(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(modifier = Modifier.size(38.dp)) {
-                        // Active luminous ring around slot
+                    Canvas(modifier = Modifier.size(40.dp)) {
+                        // Active adaptive ring around slot
                         if (isSelected) {
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.92f),
+                                color = palette.iconTint,
                                 radius = size.minDimension * 0.47f,
-                                style = Stroke(width = 1.8.dp.toPx())
+                                style = Stroke(width = 1.9.dp.toPx())
                             )
                         } else {
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.22f),
+                                color = palette.iconTint.copy(alpha = 0.22f),
                                 radius = size.minDimension * 0.44f,
                                 style = Stroke(width = 1.dp.toPx())
                             )
                         }
 
-                        // Subtle glass well
+                        // Clear glass well
                         drawCircle(
-                            color = Color.White.copy(alpha = 0.10f),
+                            color = Color.White.copy(alpha = 0.14f),
                             radius = size.minDimension * 0.36f
                         )
 
@@ -680,13 +676,22 @@ fun FavouritesVerticalGlassCapsule(
                             radius = normRadius
                         )
 
+                        // Subtle outline if chalk-white swatch on light canvas so it stays legible
+                        if (!palette.isDark && (preset.colorArgb and 0x00FFFFFFL) == 0x00F4F7FCL) {
+                            drawCircle(
+                                color = palette.iconTint.copy(alpha = 0.30f),
+                                radius = normRadius,
+                                style = Stroke(width = 1.dp.toPx())
+                            )
+                        }
+
                         // Tiny chisel slash indicator if Highlighter preset
                         if (preset.tool == ToolType.HIGHLIGHTER) {
                             drawLine(
-                                color = Color.White.copy(alpha = 0.75f),
+                                color = Color.White.copy(alpha = 0.85f),
                                 start = Offset(size.width * 0.36f, size.height * 0.64f),
                                 end = Offset(size.width * 0.64f, size.height * 0.36f),
-                                strokeWidth = 1.3.dp.toPx(),
+                                strokeWidth = 1.4.dp.toPx(),
                                 cap = StrokeCap.Round
                             )
                         }
@@ -704,6 +709,8 @@ private fun ColorDotsRow(
     onSelectColor: (Long) -> Unit,
     onToggleCustom: () -> Unit
 ) {
+    val palette = LocalSlatePalette.current
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -718,8 +725,8 @@ private fun ColorDotsRow(
                     .clip(CircleShape)
                     .background(Color(swatch.toInt()))
                     .border(
-                        width = if (isSelected) 2.2.dp else 1.dp,
-                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.35f),
+                        width = if (isSelected) 2.3.dp else 1.dp,
+                        color = if (isSelected) palette.iconTint else palette.iconTint.copy(alpha = 0.28f),
                         shape = CircleShape
                     )
                     .clickable { onSelectColor(swatch) }
@@ -747,7 +754,7 @@ private fun ColorDotsRow(
                 )
                 .border(
                     width = if (showCustom) 2.4.dp else 1.dp,
-                    color = Color.White,
+                    color = palette.iconTint,
                     shape = CircleShape
                 )
                 .clickable(onClick = onToggleCustom)
@@ -772,7 +779,7 @@ private fun CustomHueSpectrumBar(
                 .fillMaxWidth()
                 .height(28.dp)
                 .clip(CircleShape)
-                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape)
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -824,14 +831,15 @@ private fun GlassSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     testTag: String
 ) {
+    val palette = LocalSlatePalette.current
     Slider(
         value = value,
         onValueChange = onValueChange,
         valueRange = valueRange,
         colors = SliderDefaults.colors(
-            thumbColor = Color.White,
-            activeTrackColor = Color.White.copy(alpha = 0.88f),
-            inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+            thumbColor = palette.iconTint,
+            activeTrackColor = palette.iconTint.copy(alpha = 0.78f),
+            inactiveTrackColor = palette.iconTint.copy(alpha = 0.18f)
         ),
         modifier = Modifier
             .fillMaxWidth()
