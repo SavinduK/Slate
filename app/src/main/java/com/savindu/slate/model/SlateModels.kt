@@ -1,0 +1,183 @@
+package com.savindu.slate.model
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import kotlin.math.max
+import kotlin.math.min
+
+enum class ToolType {
+    PEN, ERASER, HIGHLIGHTER, TEXT
+}
+
+enum class EraserMode {
+    AREA, LINE
+}
+
+@Immutable
+data class StrokePoint(
+    val x: Float,
+    val y: Float,
+    val pressure: Float = 1f
+)
+
+@Immutable
+data class StrokeItem(
+    val id: String,
+    val tool: ToolType, // PEN, HIGHLIGHTER, or ERASER (when AREA mode erases pixels on stroke layer)
+    val colorArgb: Long, // e.g. 0xFF1A1E26
+    val size: Float,
+    val opacity: Float,
+    val points: List<StrokePoint>
+) {
+    fun bounds(): Rect {
+        if (points.isEmpty()) return Rect.Zero
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        val pad = size * 0.75f + 4f
+        for (p in points) {
+            if (p.x < minX) minX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.x > maxX) maxX = p.x
+            if (p.y > maxY) maxY = p.y
+        }
+        return Rect(minX - pad, minY - pad, maxX + pad, maxY + pad)
+    }
+}
+
+@Immutable
+data class TextBoxItem(
+    val id: String,
+    val text: String,
+    val x: Float,
+    val y: Float,
+    val fontSize: Float = 22f,
+    val scale: Float = 1f,
+    val colorArgb: Long = 0xFF1A1F2C
+) {
+    fun approximateBounds(): Rect {
+        val lines = text.ifEmpty { "Type note…" }.split('\n')
+        val maxChars = max(4, lines.maxOfOrNull { it.length } ?: 6)
+        val charW = fontSize * scale * 0.6f
+        val lineH = fontSize * scale * 1.35f
+        val w = max(90f, maxChars * charW + 24f)
+        val h = max(44f, lines.size * lineH + 16f)
+        return Rect(x, y, x + w, y + h)
+    }
+}
+
+@Immutable
+data class PlacedImageItem(
+    val id: String,
+    val fileName: String, // Stored inside filesDir/slate_images/
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val scale: Float = 1f,
+    val rotation: Float = 0f
+) {
+    fun bounds(): Rect {
+        val cx = x + width / 2f
+        val cy = y + height / 2f
+        val hw = (width * scale) / 2f
+        val hh = (height * scale) / 2f
+        val rad = Math.toRadians(rotation.toDouble())
+        val cos = kotlin.math.abs(kotlin.math.cos(rad)).toFloat()
+        val sin = kotlin.math.abs(kotlin.math.sin(rad)).toFloat()
+        val rx = hw * cos + hh * sin
+        val ry = hw * sin + hh * cos
+        return Rect(cx - rx, cy - ry, cx + rx, cy + ry)
+    }
+}
+
+@Immutable
+data class ToolPreset(
+    val tool: ToolType, // PEN or HIGHLIGHTER
+    val colorArgb: Long,
+    val size: Float,
+    val opacity: Float
+)
+
+@Immutable
+data class SlateSummary(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val strokeCount: Int,
+    val previewColorBgDark: Boolean = false
+)
+
+@Immutable
+data class SlateDocument(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val strokes: List<StrokeItem> = emptyList(),
+    val texts: List<TextBoxItem> = emptyList(),
+    val images: List<PlacedImageItem> = emptyList()
+) {
+    fun contentBounds(): Rect? {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var hasAny = false
+
+        for (s in strokes) {
+            if (s.tool == ToolType.ERASER) continue
+            if (s.points.isEmpty()) continue
+            val b = s.bounds()
+            minX = min(minX, b.left)
+            minY = min(minY, b.top)
+            maxX = max(maxX, b.right)
+            maxY = max(maxY, b.bottom)
+            hasAny = true
+        }
+        for (t in texts) {
+            if (t.text.isBlank()) continue
+            val b = t.approximateBounds()
+            minX = min(minX, b.left)
+            minY = min(minY, b.top)
+            maxX = max(maxX, b.right)
+            maxY = max(maxY, b.bottom)
+            hasAny = true
+        }
+        for (img in images) {
+            val b = img.bounds()
+            minX = min(minX, b.left)
+            minY = min(minY, b.top)
+            maxX = max(maxX, b.right)
+            maxY = max(maxY, b.bottom)
+            hasAny = true
+        }
+
+        return if (hasAny) Rect(minX, minY, maxX, maxY) else null
+    }
+}
+
+@Immutable
+data class BoardSnapshot(
+    val strokes: List<StrokeItem>,
+    val texts: List<TextBoxItem>,
+    val images: List<PlacedImageItem>
+)
+
+val DefaultColorSwatches = listOf(
+    0xFF181C24L, // Obsidian Ink
+    0xFFF4F7FCL, // Pure Chalk White
+    0xFF2563EBL, // Cobalt Blue
+    0xFF0EA5E9L, // Sky Cyan
+    0xFF10B981L, // Emerald Mint
+    0xFFF59E0BL, // Amber Gold
+    0xFFF43F5EL, // Coral Rose
+    0xFF8B5CF6L  // Electric Violet
+)
+
+val DefaultFavourites = listOf(
+    ToolPreset(ToolType.PEN, 0xFF181C24L, 5f, 1.0f),
+    ToolPreset(ToolType.PEN, 0xFF2563EBL, 3.5f, 0.95f),
+    ToolPreset(ToolType.HIGHLIGHTER, 0xFFF59E0BL, 24f, 0.40f)
+)

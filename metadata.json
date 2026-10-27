@@ -1,0 +1,6 @@
+{
+  "name": "Slate",
+  "description": "A minimalist liquid-glass freeform whiteboard, sketch, and note-taking app with smooth vector strokes and ultra-compact install size.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
