@@ -6,7 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 enum class ToolType {
-    PEN, ERASER, HIGHLIGHTER, TEXT
+    PEN, ERASER, HIGHLIGHTER, TEXT, SELECT
 }
 
 enum class EraserMode {
@@ -122,7 +122,14 @@ data class ToolPreset(
     val colorArgb: Long,
     val size: Float,
     val opacity: Float
-)
+) {
+    fun matches(other: ToolPreset): Boolean {
+        return tool == other.tool &&
+            (colorArgb and 0x00FFFFFFL) == (other.colorArgb and 0x00FFFFFFL) &&
+            kotlin.math.abs(size - other.size) < 0.35f &&
+            kotlin.math.abs(opacity - other.opacity) < 0.03f
+    }
+}
 
 @Immutable
 data class SlateSummary(

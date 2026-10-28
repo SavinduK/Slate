@@ -131,9 +131,11 @@ fun BrushSettingsGlassPopover(
     colorArgb: Long,
     size: Float,
     opacity: Float,
+    isAlreadyFavourite: Boolean = false,
     onColorChange: (Long) -> Unit,
     onSizeChange: (Float) -> Unit,
-    onOpacityChange: (Float) -> Unit
+    onOpacityChange: (Float) -> Unit,
+    onToggleFavourite: (() -> Unit)? = null
 ) {
     val palette = LocalSlatePalette.current
     var showCustomSpectrum by remember { mutableStateOf(false) }
@@ -246,6 +248,59 @@ fun BrushSettingsGlassPopover(
                 currentColorArgb = colorArgb,
                 onColorPicked = onColorChange
             )
+        }
+
+        // Add to Favourites / Saved in Favourites action pill
+        if (onToggleFavourite != null) {
+            val btnLabel = if (isAlreadyFavourite) {
+                stringResource(R.string.already_in_favourites)
+            } else {
+                stringResource(R.string.add_to_favourites)
+            }
+            val btnTag = if (isHighlighter) {
+                "add_highlighter_to_favourites_button"
+            } else {
+                "add_to_favourites_button"
+            }
+
+            Row(
+                modifier = Modifier
+                    .testTag(btnTag)
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isAlreadyFavourite) {
+                            palette.glassBubbleActive
+                        } else {
+                            Color.White.copy(alpha = if (palette.isDark) 0.09f else 0.18f)
+                        }
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = if (isAlreadyFavourite) 0.62f else 0.38f),
+                        shape = CircleShape
+                    )
+                    .clickable(onClick = onToggleFavourite)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                SlateVectorIcon(
+                    icon = if (isAlreadyFavourite) SlateIconType.STAR_FILLED else SlateIconType.STAR,
+                    contentDescription = btnLabel,
+                    size = 20.dp,
+                    tint = if (isAlreadyFavourite) Color(0xFFF59E0B) else palette.iconTint
+                )
+                Text(
+                    text = btnLabel,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = palette.textPrimary,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
         }
     }
 }
@@ -578,17 +633,23 @@ private fun GlassPopoverActionRow(
 }
 
 /**
- * Right-edge slim vertical Liquid Glass Favourites Capsule holding 3 preset slots.
- * - Uses `GlassCapsule` (`Modifier.liquidGlass`) for authentic transparent frosted glass.
- * - Tap to instantly switch to preset; long-press to save current Pen/Highlighter into slot.
- * - Small adaptive ring around the active slot.
+ * Right-edge slim vertical Liquid Glass Favourites Capsule (fully customizable):
+ * - Dynamically renders all user-saved favourite Pen & Highlighter presets.
+ * - Tap a slot to activate its exact preset; in Customize mode, tap a slot (or its remove badge) to remove it.
+ * - Long-press a slot to overwrite it with the current Pen/Highlighter, or toggle Customize mode via the button.
+ * - When Pen or Highlighter is selected and not yet in favourites, shows a quick '+' slot to add it directly.
  */
 @Composable
 fun FavouritesVerticalGlassCapsule(
     favourites: List<ToolPreset>,
     activeIndex: Int,
+    canQuickAddCurrentBrush: Boolean,
+    isCustomizing: Boolean,
     onSelectSlot: (Int) -> Unit,
     onSaveSlot: (Int) -> Unit,
+    onAddCurrentBrush: () -> Unit,
+    onRemoveSlot: (Int) -> Unit,
+    onToggleCustomize: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSlatePalette.current
@@ -599,11 +660,11 @@ fun FavouritesVerticalGlassCapsule(
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            favourites.take(3).forEachIndexed { index, preset ->
-                val isSelected = index == activeIndex
+            favourites.forEachIndexed { index, preset ->
+                val isSelected = index == activeIndex && !isCustomizing
                 var pressed by remember { mutableStateOf(false) }
                 val scale by animateFloatAsState(
                     targetValue = if (pressed) 0.94f else 1f,
@@ -619,82 +680,180 @@ fun FavouritesVerticalGlassCapsule(
                 Box(
                     modifier = Modifier
                         .testTag("favourite_slot_$index")
-                        .size(46.dp)
+                        .size(48.dp)
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
-                        }
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = pressGlow))
-                        .pointerInput(index, preset) {
-                            detectTapGestures(
-                                onPress = {
-                                    pressed = true
-                                    tryAwaitRelease()
-                                    pressed = false
-                                },
-                                onTap = { onSelectSlot(index) },
-                                onLongPress = { onSaveSlot(index) }
-                            )
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(modifier = Modifier.size(40.dp)) {
-                        // Active adaptive ring around slot
-                        if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = pressGlow))
+                            .pointerInput(index, preset, isCustomizing) {
+                                detectTapGestures(
+                                    onPress = {
+                                        pressed = true
+                                        tryAwaitRelease()
+                                        pressed = false
+                                    },
+                                    onTap = {
+                                        if (isCustomizing) {
+                                            onRemoveSlot(index)
+                                        } else {
+                                            onSelectSlot(index)
+                                        }
+                                    },
+                                    onLongPress = {
+                                        if (!isCustomizing) {
+                                            onSaveSlot(index)
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.size(40.dp)) {
+                            // Active adaptive ring around slot
+                            if (isSelected) {
+                                drawCircle(
+                                    color = palette.iconTint,
+                                    radius = size.minDimension * 0.47f,
+                                    style = Stroke(width = 1.9.dp.toPx())
+                                )
+                            } else {
+                                drawCircle(
+                                    color = palette.iconTint.copy(alpha = if (isCustomizing) 0.42f else 0.22f),
+                                    radius = size.minDimension * 0.44f,
+                                    style = Stroke(width = 1.dp.toPx())
+                                )
+                            }
+
+                            // Clear glass well
                             drawCircle(
-                                color = palette.iconTint,
-                                radius = size.minDimension * 0.47f,
-                                style = Stroke(width = 1.9.dp.toPx())
+                                color = Color.White.copy(alpha = 0.14f),
+                                radius = size.minDimension * 0.36f
                             )
-                        } else {
+
+                            // Preview dot scaled by brush size & opacity
+                            val normRadius = when (preset.tool) {
+                                ToolType.HIGHLIGHTER -> (preset.size / 60f).coerceIn(0.35f, 0.82f)
+                                else -> (preset.size / 36f).coerceIn(0.24f, 0.78f)
+                            } * (size.minDimension * 0.36f)
+
+                            val previewColor = Color(preset.colorArgb.toInt())
+                                .copy(alpha = preset.opacity.coerceIn(0.32f, 1f))
+
                             drawCircle(
-                                color = palette.iconTint.copy(alpha = 0.22f),
-                                radius = size.minDimension * 0.44f,
-                                style = Stroke(width = 1.dp.toPx())
+                                color = previewColor,
+                                radius = normRadius
                             )
+
+                            // Subtle outline if chalk-white swatch on light canvas so it stays legible
+                            if (!palette.isDark && (preset.colorArgb and 0x00FFFFFFL) == 0x00F4F7FCL) {
+                                drawCircle(
+                                    color = palette.iconTint.copy(alpha = 0.30f),
+                                    radius = normRadius,
+                                    style = Stroke(width = 1.dp.toPx())
+                                )
+                            }
+
+                            // Tiny chisel slash indicator if Highlighter preset
+                            if (preset.tool == ToolType.HIGHLIGHTER) {
+                                drawLine(
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    start = Offset(size.width * 0.36f, size.height * 0.64f),
+                                    end = Offset(size.width * 0.64f, size.height * 0.36f),
+                                    strokeWidth = 1.4.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            }
                         }
+                    }
 
-                        // Clear glass well
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.14f),
-                            radius = size.minDimension * 0.36f
-                        )
-
-                        // Preview dot scaled by brush size & opacity
-                        val normRadius = when (preset.tool) {
-                            ToolType.HIGHLIGHTER -> (preset.size / 60f).coerceIn(0.35f, 0.82f)
-                            else -> (preset.size / 36f).coerceIn(0.24f, 0.78f)
-                        } * (size.minDimension * 0.36f)
-
-                        val previewColor = Color(preset.colorArgb.toInt())
-                            .copy(alpha = preset.opacity.coerceIn(0.32f, 1f))
-
-                        drawCircle(
-                            color = previewColor,
-                            radius = normRadius
-                        )
-
-                        // Subtle outline if chalk-white swatch on light canvas so it stays legible
-                        if (!palette.isDark && (preset.colorArgb and 0x00FFFFFFL) == 0x00F4F7FCL) {
-                            drawCircle(
-                                color = palette.iconTint.copy(alpha = 0.30f),
-                                radius = normRadius,
-                                style = Stroke(width = 1.dp.toPx())
-                            )
-                        }
-
-                        // Tiny chisel slash indicator if Highlighter preset
-                        if (preset.tool == ToolType.HIGHLIGHTER) {
-                            drawLine(
-                                color = Color.White.copy(alpha = 0.85f),
-                                start = Offset(size.width * 0.36f, size.height * 0.64f),
-                                end = Offset(size.width * 0.64f, size.height * 0.36f),
-                                strokeWidth = 1.4.dp.toPx(),
-                                cap = StrokeCap.Round
+                    // Remove badge in Customize mode
+                    if (isCustomizing) {
+                        Box(
+                            modifier = Modifier
+                                .testTag("remove_favourite_slot_$index")
+                                .align(Alignment.TopEnd)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFE11D48).copy(alpha = 0.90f))
+                                .border(1.dp, Color.White.copy(alpha = 0.75f), CircleShape)
+                                .clickable { onRemoveSlot(index) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SlateVectorIcon(
+                                icon = SlateIconType.CLOSE,
+                                contentDescription = stringResource(R.string.remove_from_favourites),
+                                size = 11.dp,
+                                tint = Color.White,
+                                strokeWidthDp = 1.8.dp
                             )
                         }
                     }
+                }
+            }
+
+            // Quick '+' button on the favourites bar when a Pen/Highlighter is selected & can be added
+            if (canQuickAddCurrentBrush) {
+                Box(
+                    modifier = Modifier
+                        .testTag("favourites_quick_add_button")
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.18f))
+                        .border(1.dp, Color.White.copy(alpha = 0.40f), CircleShape)
+                        .clickable(onClick = onAddCurrentBrush),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SlateVectorIcon(
+                        icon = SlateIconType.PLUS,
+                        contentDescription = stringResource(R.string.add_to_favourites),
+                        size = 20.dp,
+                        tint = palette.iconTint
+                    )
+                }
+            }
+
+            // Customize / Done toggle button when favourites list has items
+            if (favourites.isNotEmpty()) {
+                val customizeDesc = if (isCustomizing) {
+                    stringResource(R.string.done_customizing_favourites)
+                } else {
+                    stringResource(R.string.customize_favourites)
+                }
+                Box(
+                    modifier = Modifier
+                        .testTag("favourites_customize_button")
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isCustomizing) {
+                                palette.glassBubbleActive
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .then(
+                            if (isCustomizing) {
+                                Modifier.border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable(onClick = onToggleCustomize),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SlateVectorIcon(
+                        icon = if (isCustomizing) SlateIconType.CHECK else SlateIconType.SLIDERS,
+                        contentDescription = customizeDesc,
+                        size = 19.dp,
+                        tint = palette.iconTint.copy(alpha = if (isCustomizing) 1f else 0.78f)
+                    )
                 }
             }
         }

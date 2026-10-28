@@ -265,4 +265,97 @@ class ExampleRobolectricTest {
                 emptyIntentResult.message.contains("Drive permission failed (8)")
         )
     }
+
+    @Test
+    fun `select tool splits partial text and partial strokes by lasso and moves selected parts`() {
+        // Multi-word typed text box: "Hello World" at (100, 100)
+        val note = TextBoxItem(
+            id = "note_1",
+            text = "Hello World",
+            x = 100f,
+            y = 100f,
+            fontSize = 22f,
+            scale = 1f,
+            colorArgb = 0xFF181C24L
+        )
+        // Continuous horizontal handwritten stroke spanning from x=100 to x=300 at y=200
+        val stroke = StrokeItem(
+            id = "stroke_long",
+            tool = ToolType.PEN,
+            colorArgb = 0xFF2563EBL,
+            size = 5f,
+            opacity = 1f,
+            points = listOf(
+                StrokePoint(100f, 200f, 1f),
+                StrokePoint(180f, 200f, 1f),
+                StrokePoint(280f, 200f, 1f)
+            )
+        )
+
+        // Lasso enclosing only "World" (approx x=170..260, y=90..150) and the right half of the stroke (x=190..300, y=180..220)
+        val lassoForTextPart = listOf(
+            androidx.compose.ui.geometry.Offset(168f, 90f),
+            androidx.compose.ui.geometry.Offset(270f, 90f),
+            androidx.compose.ui.geometry.Offset(270f, 150f),
+            androidx.compose.ui.geometry.Offset(168f, 150f)
+        )
+
+        val textPartition = com.savindu.slate.ui.canvas.CanvasSelectionHelper.partitionSelectionByLasso(
+            rawLassoPoints = lassoForTextPart,
+            strokes = emptyList(),
+            texts = listOf(note),
+            images = emptyList()
+        )
+        assertTrue(textPartition.hasSelection)
+        assertEquals(2, textPartition.updatedTexts.size)
+        val selectedWord = textPartition.updatedTexts.single { it.id in textPartition.selectedTextIds }
+        val remainingWord = textPartition.updatedTexts.single { it.id !in textPartition.selectedTextIds }
+        assertEquals("World", selectedWord.text)
+        assertEquals("Hello", remainingWord.text)
+        assertTrue(selectedWord.x > remainingWord.x)
+
+        // Partial stroke lasso enclosing right half of stroke (x=200..300, y=185..215)
+        val lassoForStrokePart = listOf(
+            androidx.compose.ui.geometry.Offset(200f, 185f),
+            androidx.compose.ui.geometry.Offset(300f, 185f),
+            androidx.compose.ui.geometry.Offset(300f, 215f),
+            androidx.compose.ui.geometry.Offset(200f, 215f)
+        )
+        val strokePartition = com.savindu.slate.ui.canvas.CanvasSelectionHelper.partitionSelectionByLasso(
+            rawLassoPoints = lassoForStrokePart,
+            strokes = listOf(stroke),
+            texts = emptyList(),
+            images = emptyList()
+        )
+        assertTrue(strokePartition.hasSelection)
+        assertTrue(strokePartition.updatedStrokes.size >= 2)
+        assertEquals(1, strokePartition.selectedStrokeIds.size)
+    }
+
+    @Test
+    fun `customizable favourites persist variable number of presets across sessions`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SlateRepository(context)
+        val customPresets = listOf(
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFF181C24L, 4f, 1f),
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFF10B981L, 8f, 0.9f),
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFFF43F5EL, 12f, 0.85f),
+            com.savindu.slate.model.ToolPreset(ToolType.HIGHLIGHTER, 0xFFF59E0BL, 28f, 0.4f),
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFF8B5CF6L, 6f, 1f)
+        )
+        repo.savePreferences(
+            SlateRepository.AppPreferences(
+                darkModeOverride = false,
+                favourites = customPresets,
+                activeFavouriteIndex = 4,
+                handDrawEnabled = true
+            )
+        )
+
+        val loaded = repo.loadPreferences()
+        assertEquals(5, loaded.favourites.size)
+        assertEquals(4, loaded.activeFavouriteIndex)
+        assertTrue(loaded.favourites[4].matches(customPresets[4]))
+        assertTrue(loaded.handDrawEnabled)
+    }
 }

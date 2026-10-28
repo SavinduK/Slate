@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.savindu.slate.data.SlateRepository
@@ -23,6 +24,7 @@ import com.savindu.slate.model.TextBoxItem
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
 import com.savindu.slate.sync.DriveSyncEngine
+import com.savindu.slate.ui.canvas.CanvasSelectionHelper
 import com.savindu.slate.ui.canvas.StrokeRenderer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -82,14 +84,19 @@ data class BoardUiState(
     val textColor: Long = 0xFF181C24L,
     val textSize: Float = 22f,
 
-    // Favourites (3 slots)
+    // Customizable Favourites toolbar
     val favourites: List<ToolPreset> = DefaultFavourites,
     val activeFavouriteIndex: Int = 0,
+    val isCustomizingFavourites: Boolean = false,
 
     // Selection & live state
     val selectedTextId: String? = null,
     val editingTextId: String? = null,
     val selectedImageId: String? = null,
+    val selectedStrokeIds: Set<String> = emptySet(),
+    val selectedTextIds: Set<String> = emptySet(),
+    val selectedImageIds: Set<String> = emptySet(),
+    val selectionBoundsWorld: Rect? = null,
     val isActivelyDrawing: Boolean = false,
     val fingerDraws: Boolean = false,
 
@@ -108,7 +115,30 @@ data class BoardUiState(
     val showSavedBadge: Boolean = false,
     val toastMessage: String? = null,
     val isExporting: Boolean = false
-)
+) {
+    val hasLassoSelection: Boolean
+        get() = selectedStrokeIds.isNotEmpty() ||
+            selectedTextIds.isNotEmpty() ||
+            selectedImageIds.isNotEmpty()
+
+    fun currentBrushPreset(): ToolPreset? {
+        return when (activeTool) {
+            ToolType.PEN -> ToolPreset(ToolType.PEN, penColor, penSize, penOpacity)
+            ToolType.HIGHLIGHTER -> ToolPreset(
+                ToolType.HIGHLIGHTER,
+                highlighterColor,
+                highlighterSize,
+                highlighterOpacity
+            )
+            else -> null
+        }
+    }
+
+    fun matchingFavouriteIndex(preset: ToolPreset? = currentBrushPreset()): Int {
+        if (preset == null) return -1
+        return favourites.indexOfFirst { it.matches(preset) }
+    }
+}
 
 class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -419,6 +449,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     selectedTextId = null,
                     editingTextId = null,
                     selectedImageId = null,
+                    selectedStrokeIds = emptySet(),
+                    selectedTextIds = emptySet(),
+                    selectedImageIds = emptySet(),
+                    selectionBoundsWorld = null,
+                    isCustomizingFavourites = false,
                     isActivelyDrawing = false,
                     zoomScale = 1f,
                     panOffset = Offset.Zero,
@@ -577,15 +612,25 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     ToolType.ERASER -> ActivePopover.ERASER
                     ToolType.HIGHLIGHTER -> ActivePopover.HIGHLIGHTER
                     ToolType.TEXT -> ActivePopover.TEXT
+                    ToolType.SELECT -> ActivePopover.NONE
                 }
                 s.copy(
-                    activePopover = if (s.activePopover == targetPopover) ActivePopover.NONE else targetPopover
+                    activePopover = if (targetPopover == ActivePopover.NONE || s.activePopover == targetPopover) {
+                        ActivePopover.NONE
+                    } else {
+                        targetPopover
+                    }
                 )
             } else {
                 s.copy(
                     activeTool = tool,
                     activePopover = ActivePopover.NONE,
+                    isCustomizingFavourites = false,
                     selectedImageId = null,
+                    selectedStrokeIds = if (tool != ToolType.SELECT) emptySet() else s.selectedStrokeIds,
+                    selectedTextIds = if (tool != ToolType.SELECT) emptySet() else s.selectedTextIds,
+                    selectedImageIds = if (tool != ToolType.SELECT) emptySet() else s.selectedImageIds,
+                    selectionBoundsWorld = if (tool != ToolType.SELECT) null else s.selectionBoundsWorld,
                     editingTextId = if (tool != ToolType.TEXT) null else s.editingTextId,
                     selectedTextId = if (tool != ToolType.TEXT) null else s.selectedTextId
                 )
@@ -595,7 +640,10 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePopover(popover: ActivePopover) {
         _boardState.update { s ->
-            s.copy(activePopover = if (s.activePopover == popover) ActivePopover.NONE else popover)
+            s.copy(
+                activePopover = if (s.activePopover == popover) ActivePopover.NONE else popover,
+                isCustomizingFavourites = false
+            )
         }
     }
 
@@ -605,31 +653,57 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             s.copy(
                 texts = filteredTexts,
                 activePopover = ActivePopover.NONE,
+                isCustomizingFavourites = false,
                 selectedImageId = null,
                 selectedTextId = null,
-                editingTextId = null
+                editingTextId = null,
+                selectedStrokeIds = emptySet(),
+                selectedTextIds = emptySet(),
+                selectedImageIds = emptySet(),
+                selectionBoundsWorld = null
+            )
+        }
+    }
+
+    fun clearLassoSelection() {
+        _boardState.update { s ->
+            s.copy(
+                selectedStrokeIds = emptySet(),
+                selectedTextIds = emptySet(),
+                selectedImageIds = emptySet(),
+                selectionBoundsWorld = null
             )
         }
     }
 
     fun updatePenSettings(color: Long? = null, size: Float? = null, opacity: Float? = null) {
         _boardState.update { s ->
+            val nextColor = color ?: s.penColor
+            val nextSize = (size ?: s.penSize).coerceIn(1.5f, 42f)
+            val nextOpacity = (opacity ?: s.penOpacity).coerceIn(0.1f, 1f)
+            val candidate = ToolPreset(ToolType.PEN, nextColor, nextSize, nextOpacity)
+            val matchedIdx = s.favourites.indexOfFirst { it.matches(candidate) }
             s.copy(
-                penColor = color ?: s.penColor,
-                penSize = (size ?: s.penSize).coerceIn(1.5f, 42f),
-                penOpacity = (opacity ?: s.penOpacity).coerceIn(0.1f, 1f),
-                activeFavouriteIndex = -1
+                penColor = nextColor,
+                penSize = nextSize,
+                penOpacity = nextOpacity,
+                activeFavouriteIndex = matchedIdx
             )
         }
     }
 
     fun updateHighlighterSettings(color: Long? = null, size: Float? = null, opacity: Float? = null) {
         _boardState.update { s ->
+            val nextColor = color ?: s.highlighterColor
+            val nextSize = (size ?: s.highlighterSize).coerceIn(8f, 64f)
+            val nextOpacity = (opacity ?: s.highlighterOpacity).coerceIn(0.1f, 0.85f)
+            val candidate = ToolPreset(ToolType.HIGHLIGHTER, nextColor, nextSize, nextOpacity)
+            val matchedIdx = s.favourites.indexOfFirst { it.matches(candidate) }
             s.copy(
-                highlighterColor = color ?: s.highlighterColor,
-                highlighterSize = (size ?: s.highlighterSize).coerceIn(8f, 64f),
-                highlighterOpacity = (opacity ?: s.highlighterOpacity).coerceIn(0.1f, 0.85f),
-                activeFavouriteIndex = -1
+                highlighterColor = nextColor,
+                highlighterSize = nextSize,
+                highlighterOpacity = nextOpacity,
+                activeFavouriteIndex = matchedIdx
             )
         }
     }
@@ -676,7 +750,17 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Favourites Capsule (3 Slots) ---
+    // --- Customizable Favourites Capsule ---
+
+    companion object {
+        const val MAX_FAVOURITES = 8
+    }
+
+    fun toggleCustomizeFavourites() {
+        _boardState.update { s ->
+            s.copy(isCustomizingFavourites = !s.isCustomizingFavourites)
+        }
+    }
 
     fun selectFavouriteSlot(index: Int) {
         val s = _boardState.value
@@ -689,7 +773,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     highlighterSize = preset.size,
                     highlighterOpacity = preset.opacity,
                     activeFavouriteIndex = index,
-                    activePopover = ActivePopover.NONE
+                    activePopover = ActivePopover.NONE,
+                    selectedStrokeIds = emptySet(),
+                    selectedTextIds = emptySet(),
+                    selectedImageIds = emptySet(),
+                    selectionBoundsWorld = null
                 )
                 else -> state.copy(
                     activeTool = ToolType.PEN,
@@ -697,15 +785,26 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     penSize = preset.size,
                     penOpacity = preset.opacity,
                     activeFavouriteIndex = index,
-                    activePopover = ActivePopover.NONE
+                    activePopover = ActivePopover.NONE,
+                    selectedStrokeIds = emptySet(),
+                    selectedTextIds = emptySet(),
+                    selectedImageIds = emptySet(),
+                    selectionBoundsWorld = null
                 )
             }
         }
         persistPrefs()
     }
 
-    fun saveCurrentToFavouriteSlot(index: Int, savedMessage: String) {
-        if (index !in 0..2) return
+    /**
+     * Adds the currently configured Pen (or Highlighter) preset to Favourites, or removes it if
+     * already present when toggled from the Add/Remove button.
+     */
+    fun addCurrentPenToFavourites(
+        addedMessage: String,
+        removedMessage: String,
+        limitMessage: String
+    ) {
         val s = _boardState.value
         val preset = when (s.activeTool) {
             ToolType.HIGHLIGHTER -> ToolPreset(
@@ -721,8 +820,72 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 opacity = s.penOpacity
             )
         }
+
+        val existingIdx = s.favourites.indexOfFirst { it.matches(preset) }
+        if (existingIdx >= 0) {
+            removeFavouriteSlot(existingIdx, removedMessage)
+            return
+        }
+        if (s.favourites.size >= MAX_FAVOURITES) {
+            showToast(limitMessage)
+            return
+        }
+
+        val updated = s.favourites + preset
+        val newIndex = updated.lastIndex
+        _boardState.update {
+            it.copy(
+                favourites = updated,
+                activeFavouriteIndex = newIndex,
+                activeTool = preset.tool
+            )
+        }
+        persistPrefs()
+        showToast(addedMessage)
+    }
+
+    fun removeFavouriteSlot(index: Int, removedMessage: String? = null) {
+        val s = _boardState.value
+        if (index !in s.favourites.indices) return
+        val updated = s.favourites.toMutableList().apply { removeAt(index) }
+        val nextActive = when {
+            updated.isEmpty() -> -1
+            s.activeFavouriteIndex == index -> -1
+            s.activeFavouriteIndex > index -> s.activeFavouriteIndex - 1
+            else -> s.activeFavouriteIndex.coerceAtMost(updated.lastIndex)
+        }
+        _boardState.update {
+            it.copy(
+                favourites = updated,
+                activeFavouriteIndex = nextActive,
+                isCustomizingFavourites = if (updated.isEmpty()) false else it.isCustomizingFavourites
+            )
+        }
+        persistPrefs()
+        if (removedMessage != null) {
+            showToast(removedMessage)
+        }
+    }
+
+    fun saveCurrentToFavouriteSlot(index: Int, savedMessage: String) {
+        val s = _boardState.value
+        if (index !in s.favourites.indices) return
+        val preset = when (s.activeTool) {
+            ToolType.HIGHLIGHTER -> ToolPreset(
+                tool = ToolType.HIGHLIGHTER,
+                colorArgb = s.highlighterColor,
+                size = s.highlighterSize,
+                opacity = s.highlighterOpacity
+            )
+            else -> ToolPreset(
+                tool = ToolType.PEN,
+                colorArgb = s.penColor,
+                size = s.penSize,
+                opacity = s.penOpacity
+            )
+        }
         val updated = s.favourites.toMutableList().apply {
-            if (size == 3) this[index] = preset
+            this[index] = preset
         }
         _boardState.update {
             it.copy(
@@ -790,7 +953,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 selectedImageId = null,
-                editingTextId = null
+                editingTextId = null,
+                selectedStrokeIds = emptySet(),
+                selectedTextIds = emptySet(),
+                selectedImageIds = emptySet(),
+                selectionBoundsWorld = null
             )
         }
         scheduleDebouncedSave()
@@ -829,7 +996,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 selectedImageId = null,
-                editingTextId = null
+                editingTextId = null,
+                selectedStrokeIds = emptySet(),
+                selectedTextIds = emptySet(),
+                selectedImageIds = emptySet(),
+                selectionBoundsWorld = null
             )
         }
         scheduleDebouncedSave()
@@ -901,7 +1072,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
             }
-            ToolType.TEXT -> return
+            ToolType.TEXT, ToolType.SELECT -> return
         }
 
         pushUndoSnapshot()
@@ -941,6 +1112,247 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         _boardState.update { state ->
             state.copy(
                 strokes = state.strokes.filterNot { it.id in hitIds },
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
+    // --- Select Tool (Lasso Selection of Text Parts, Ink Strokes & Objects) ---
+
+    fun selectAtPoint(worldX: Float, worldY: Float) {
+        val s = _boardState.value
+        val pt = Offset(worldX, worldY)
+
+        // Check typed text boxes first (topmost first)
+        val hitText = s.texts.lastOrNull {
+            it.text.isNotBlank() && it.approximateBounds().inflate(10f).contains(pt)
+        }
+        if (hitText != null) {
+            val bounds = CanvasSelectionHelper.computeSelectionBounds(
+                strokes = s.strokes,
+                selectedStrokeIds = emptySet(),
+                texts = s.texts,
+                selectedTextIds = setOf(hitText.id),
+                images = s.images,
+                selectedImageIds = emptySet()
+            )
+            _boardState.update {
+                it.copy(
+                    selectedStrokeIds = emptySet(),
+                    selectedTextIds = setOf(hitText.id),
+                    selectedImageIds = emptySet(),
+                    selectionBoundsWorld = bounds,
+                    selectedTextId = null,
+                    editingTextId = null,
+                    selectedImageId = null
+                )
+            }
+            return
+        }
+
+        // Check ink strokes
+        val hitStroke = s.strokes.lastOrNull { stroke ->
+            StrokeRenderer.hitTestStroke(stroke, worldX, worldY, 14f)
+        }
+        if (hitStroke != null) {
+            val bounds = CanvasSelectionHelper.computeSelectionBounds(
+                strokes = s.strokes,
+                selectedStrokeIds = setOf(hitStroke.id),
+                texts = s.texts,
+                selectedTextIds = emptySet(),
+                images = s.images,
+                selectedImageIds = emptySet()
+            )
+            _boardState.update {
+                it.copy(
+                    selectedStrokeIds = setOf(hitStroke.id),
+                    selectedTextIds = emptySet(),
+                    selectedImageIds = emptySet(),
+                    selectionBoundsWorld = bounds,
+                    selectedTextId = null,
+                    editingTextId = null,
+                    selectedImageId = null
+                )
+            }
+            return
+        }
+
+        // Check placed images
+        val hitImg = s.images.lastOrNull { it.bounds().contains(pt) }
+        if (hitImg != null) {
+            val bounds = CanvasSelectionHelper.computeSelectionBounds(
+                strokes = s.strokes,
+                selectedStrokeIds = emptySet(),
+                texts = s.texts,
+                selectedTextIds = emptySet(),
+                images = s.images,
+                selectedImageIds = setOf(hitImg.id)
+            )
+            _boardState.update {
+                it.copy(
+                    selectedStrokeIds = emptySet(),
+                    selectedTextIds = emptySet(),
+                    selectedImageIds = setOf(hitImg.id),
+                    selectionBoundsWorld = bounds,
+                    selectedTextId = null,
+                    editingTextId = null,
+                    selectedImageId = null
+                )
+            }
+            return
+        }
+
+        clearLassoSelection()
+    }
+
+    /**
+     * Commits a freeform lasso path around handwritten text strokes, partial typed text words/characters,
+     * or placed images. Automatically splits strokes or multi-word text boxes if only part was circled.
+     */
+    fun commitLassoSelection(lassoWorldPoints: List<Offset>) {
+        if (lassoWorldPoints.size < 2) {
+            clearLassoSelection()
+            return
+        }
+        val s = _boardState.value
+        val now = System.currentTimeMillis()
+        val partition = CanvasSelectionHelper.partitionSelectionByLasso(
+            rawLassoPoints = lassoWorldPoints,
+            strokes = s.strokes,
+            texts = s.texts,
+            images = s.images,
+            nowMs = now
+        )
+
+        if (!partition.hasSelection) {
+            clearLassoSelection()
+            return
+        }
+
+        if (partition.replacedItemIds.isNotEmpty()) {
+            pushUndoSnapshot()
+            for (oldId in partition.replacedItemIds) {
+                sessionDeletedItemIds[oldId] = now
+            }
+            isDirty = true
+        }
+
+        _boardState.update { state ->
+            state.copy(
+                strokes = partition.updatedStrokes,
+                texts = partition.updatedTexts,
+                selectedStrokeIds = partition.selectedStrokeIds,
+                selectedTextIds = partition.selectedTextIds,
+                selectedImageIds = partition.selectedImageIds,
+                selectionBoundsWorld = partition.selectionBoundsWorld,
+                selectedTextId = null,
+                editingTextId = null,
+                selectedImageId = null,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = if (partition.replacedItemIds.isNotEmpty()) false else state.canRedo
+            )
+        }
+
+        if (partition.replacedItemIds.isNotEmpty()) {
+            scheduleDebouncedSave()
+        }
+    }
+
+    /**
+     * Translates all selected strokes, text parts, and images by [worldDelta].
+     */
+    fun moveLassoSelection(worldDelta: Offset) {
+        if (worldDelta.x == 0f && worldDelta.y == 0f) return
+        val s = _boardState.value
+        if (!s.hasLassoSelection) return
+
+        val now = System.currentTimeMillis()
+        isDirty = true
+
+        _boardState.update { state ->
+            val movedStrokes = if (state.selectedStrokeIds.isEmpty()) {
+                state.strokes
+            } else {
+                state.strokes.map { stroke ->
+                    if (stroke.id in state.selectedStrokeIds) {
+                        stroke.copy(
+                            points = stroke.points.map { pt ->
+                                pt.copy(x = pt.x + worldDelta.x, y = pt.y + worldDelta.y)
+                            },
+                            updatedAt = now
+                        )
+                    } else {
+                        stroke
+                    }
+                }
+            }
+
+            val movedTexts = if (state.selectedTextIds.isEmpty()) {
+                state.texts
+            } else {
+                state.texts.map { txt ->
+                    if (txt.id in state.selectedTextIds) {
+                        txt.copy(
+                            x = txt.x + worldDelta.x,
+                            y = txt.y + worldDelta.y,
+                            updatedAt = now
+                        )
+                    } else {
+                        txt
+                    }
+                }
+            }
+
+            val movedImages = if (state.selectedImageIds.isEmpty()) {
+                state.images
+            } else {
+                state.images.map { img ->
+                    if (img.id in state.selectedImageIds) {
+                        img.copy(
+                            x = img.x + worldDelta.x,
+                            y = img.y + worldDelta.y,
+                            updatedAt = now
+                        )
+                    } else {
+                        img
+                    }
+                }
+            }
+
+            val nextBounds = state.selectionBoundsWorld?.translate(worldDelta.x, worldDelta.y)
+            state.copy(
+                strokes = movedStrokes,
+                texts = movedTexts,
+                images = movedImages,
+                selectionBoundsWorld = nextBounds,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
+    fun deleteLassoSelection() {
+        val s = _boardState.value
+        if (!s.hasLassoSelection) return
+        pushUndoSnapshot()
+        val now = System.currentTimeMillis()
+        s.selectedStrokeIds.forEach { sessionDeletedItemIds[it] = now }
+        s.selectedTextIds.forEach { sessionDeletedItemIds[it] = now }
+        s.selectedImageIds.forEach { sessionDeletedItemIds[it] = now }
+        isDirty = true
+
+        _boardState.update { state ->
+            state.copy(
+                strokes = state.strokes.filterNot { it.id in state.selectedStrokeIds },
+                texts = state.texts.filterNot { it.id in state.selectedTextIds },
+                images = state.images.filterNot { it.id in state.selectedImageIds },
+                selectedStrokeIds = emptySet(),
+                selectedTextIds = emptySet(),
+                selectedImageIds = emptySet(),
+                selectionBoundsWorld = null,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = false
             )

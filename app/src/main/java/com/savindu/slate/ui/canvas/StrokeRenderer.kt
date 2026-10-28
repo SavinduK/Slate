@@ -407,7 +407,27 @@ class StrokeBitmapCache {
     var cachedIsDark: Boolean = false
         private set
 
+    private var cachedStrokesDigest: Int = 0
     private val paint = AndroidPaint()
+
+    private fun computeStrokesDigest(strokes: List<StrokeItem>): Int {
+        var h = strokes.size
+        for (s in strokes) {
+            h = 31 * h + s.id.hashCode()
+            h = 31 * h + s.points.size
+            val first = s.points.firstOrNull()
+            val last = s.points.lastOrNull()
+            if (first != null) {
+                h = 31 * h + first.x.toRawBits()
+                h = 31 * h + first.y.toRawBits()
+            }
+            if (last != null) {
+                h = 31 * h + last.x.toRawBits()
+                h = 31 * h + last.y.toRawBits()
+            }
+        }
+        return h
+    }
 
     fun getOrRender(
         strokes: List<StrokeItem>,
@@ -423,6 +443,8 @@ class StrokeBitmapCache {
         }
 
         val lastId = strokes.lastOrNull()?.id
+        val prefixDigest = if (strokes.size > 1) computeStrokesDigest(strokes.subList(0, strokes.size - 1)) else 0
+        val fullDigest = computeStrokesDigest(strokes)
         val canAppendIncrementally = bitmap != null &&
             cachedWidth == viewportWidth &&
             cachedHeight == viewportHeight &&
@@ -430,7 +452,8 @@ class StrokeBitmapCache {
             cachedOffsetX == offsetX &&
             cachedOffsetY == offsetY &&
             cachedIsDark == isDarkCanvas &&
-            strokes.size == cachedStrokeCount + 1
+            strokes.size == cachedStrokeCount + 1 &&
+            cachedStrokesDigest == prefixDigest
 
         if (bitmap != null &&
             cachedWidth == viewportWidth &&
@@ -440,7 +463,8 @@ class StrokeBitmapCache {
             cachedOffsetY == offsetY &&
             cachedIsDark == isDarkCanvas &&
             cachedStrokeCount == strokes.size &&
-            cachedLastStrokeId == lastId
+            cachedLastStrokeId == lastId &&
+            cachedStrokesDigest == fullDigest
         ) {
             return bitmap
         }
@@ -474,6 +498,7 @@ class StrokeBitmapCache {
 
         cachedStrokeCount = strokes.size
         cachedLastStrokeId = lastId
+        cachedStrokesDigest = fullDigest
         cachedScale = scale
         cachedOffsetX = offsetX
         cachedOffsetY = offsetY

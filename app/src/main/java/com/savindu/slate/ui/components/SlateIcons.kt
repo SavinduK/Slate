@@ -44,7 +44,11 @@ enum class SlateIconType {
     HAND,
     CLOUD_SYNC,
     SYNC_ARROWS,
-    LOGOUT
+    LOGOUT,
+    SELECT,
+    STAR,
+    STAR_FILLED,
+    SLIDERS
 }
 
 /**
@@ -96,6 +100,10 @@ fun SlateVectorIcon(
             SlateIconType.CLOUD_SYNC -> drawCloudSync(w, h, tint, stroke)
             SlateIconType.SYNC_ARROWS -> drawSyncArrows(w, h, tint, stroke)
             SlateIconType.LOGOUT -> drawLogout(w, h, tint, stroke)
+            SlateIconType.SELECT -> drawSelectLasso(w, h, tint, stroke, sw)
+            SlateIconType.STAR -> drawStar(w, h, tint, stroke, filled = false)
+            SlateIconType.STAR_FILLED -> drawStar(w, h, tint, stroke, filled = true)
+            SlateIconType.SLIDERS -> drawSliders(w, h, tint, stroke, sw)
         }
     }
 }
@@ -550,4 +558,92 @@ private fun DrawScope.drawLogout(w: Float, h: Float, tint: Color, stroke: Stroke
         lineTo(w * 0.66f, h * 0.66f)
     }
     drawPath(tip, tint, style = stroke)
+}
+
+private fun DrawScope.drawSelectLasso(w: Float, h: Float, tint: Color, stroke: Stroke, sw: Float) {
+    // Dashed selection marquee corners + crisp pointer cursor arrow at bottom-right
+    val l = w * 0.16f
+    val t = h * 0.16f
+    val r = w * 0.78f
+    val b = h * 0.76f
+    val arm = w * 0.14f
+
+    // Top-left corner
+    val tl = Path().apply {
+        moveTo(l, t + arm)
+        lineTo(l, t + arm * 0.4f)
+        quadraticTo(l, t, l + arm * 0.4f, t)
+        lineTo(l + arm, t)
+    }
+    drawPath(tl, tint, style = stroke)
+
+    // Top dash
+    drawLine(tint, Offset(w * 0.42f, t), Offset(w * 0.54f, t), sw, StrokeCap.Round)
+
+    // Top-right corner
+    val tr = Path().apply {
+        moveTo(r - arm, t)
+        lineTo(r - arm * 0.4f, t)
+        quadraticTo(r, t, r, t + arm * 0.4f)
+        lineTo(r, t + arm)
+    }
+    drawPath(tr, tint, style = stroke)
+
+    // Left dash
+    drawLine(tint, Offset(l, h * 0.41f), Offset(l, h * 0.53f), sw, StrokeCap.Round)
+
+    // Bottom-left corner
+    val bl = Path().apply {
+        moveTo(l, b - arm)
+        lineTo(l, b - arm * 0.4f)
+        quadraticTo(l, b, l + arm * 0.4f, b)
+        lineTo(l + arm, b)
+    }
+    drawPath(bl, tint, style = stroke)
+
+    // Selection cursor arrow at bottom-right
+    val cursor = Path().apply {
+        moveTo(w * 0.53f, h * 0.50f)
+        lineTo(w * 0.57f, h * 0.85f)
+        lineTo(w * 0.67f, h * 0.74f)
+        lineTo(w * 0.78f, h * 0.86f)
+        lineTo(w * 0.84f, h * 0.80f)
+        lineTo(w * 0.73f, h * 0.68f)
+        lineTo(w * 0.86f, h * 0.63f)
+        close()
+    }
+    drawPath(cursor, tint, style = stroke)
+}
+
+private fun DrawScope.drawStar(w: Float, h: Float, tint: Color, stroke: Stroke, filled: Boolean) {
+    val cx = w * 0.50f
+    val cy = h * 0.52f
+    val outerR = w * 0.35f
+    val innerR = w * 0.16f
+    val path = Path()
+    for (i in 0 until 10) {
+        val angleDeg = -90.0 + i * 36.0
+        val rad = Math.toRadians(angleDeg)
+        val r = if (i % 2 == 0) outerR else innerR
+        val x = cx + (cos(rad) * r).toFloat()
+        val y = cy + (sin(rad) * r).toFloat()
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
+    if (filled) {
+        drawPath(path, tint.copy(alpha = 0.28f))
+    }
+    drawPath(path, tint, style = stroke)
+}
+
+private fun DrawScope.drawSliders(w: Float, h: Float, tint: Color, stroke: Stroke, sw: Float) {
+    val y1 = h * 0.32f
+    val y2 = h * 0.68f
+    drawLine(tint, Offset(w * 0.18f, y1), Offset(w * 0.44f, y1), sw, StrokeCap.Round)
+    drawLine(tint, Offset(w * 0.64f, y1), Offset(w * 0.82f, y1), sw, StrokeCap.Round)
+    drawCircle(tint, radius = w * 0.09f, center = Offset(w * 0.54f, y1), style = stroke)
+
+    drawLine(tint, Offset(w * 0.18f, y2), Offset(w * 0.34f, y2), sw, StrokeCap.Round)
+    drawLine(tint, Offset(w * 0.54f, y2), Offset(w * 0.82f, y2), sw, StrokeCap.Round)
+    drawCircle(tint, radius = w * 0.09f, center = Offset(w * 0.44f, y2), style = stroke)
 }

@@ -361,7 +361,8 @@ class SlateRepository(private val context: Context) {
                         else -> null
                     }
                     val activeIdx = inp.readInt()
-                    val count = inp.readInt().coerceIn(0, 10)
+                    val rawCount = inp.readInt()
+                    val count = rawCount.coerceIn(0, 12)
                     val favs = ArrayList<ToolPreset>(count)
                     repeat(count) {
                         val toolOrd = inp.readInt()
@@ -376,10 +377,16 @@ class SlateRepository(private val context: Context) {
                     } catch (_: Exception) {
                         false
                     }
+                    val validFavs = if (rawCount in 0..12) favs else DefaultFavourites
+                    val safeIdx = if (validFavs.isEmpty()) {
+                        -1
+                    } else {
+                        activeIdx.coerceIn(-1, validFavs.lastIndex)
+                    }
                     AppPreferences(
                         darkModeOverride = darkOverride,
-                        favourites = if (favs.size == 3) favs else DefaultFavourites,
-                        activeFavouriteIndex = activeIdx.coerceIn(-1, 2),
+                        favourites = validFavs,
+                        activeFavouriteIndex = safeIdx,
                         handDrawEnabled = handDraw
                     )
                 }
