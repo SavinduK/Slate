@@ -411,11 +411,13 @@ fun HomeScreen(
                         exit = fadeOut() + scaleOut(targetScale = 0.90f)
                     ) {
                         GlassCapsule(
-                            cornerRadius = 999.dp,
-                            modifier = Modifier.testTag("home_glass_toast")
+                            cornerRadius = 24.dp,
+                            modifier = Modifier
+                                .widthIn(max = 360.dp)
+                                .testTag("home_glass_toast")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -428,7 +430,9 @@ fun HomeScreen(
                                 Text(
                                     text = uiState.toastMessage.orEmpty(),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = palette.textPrimary
+                                    color = palette.textPrimary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

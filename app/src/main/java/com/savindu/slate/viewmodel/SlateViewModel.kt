@@ -220,34 +220,66 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startDriveSignIn(
         activity: Activity,
-        onLaunchConsent: (PendingIntent) -> Unit
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit
     ) {
         viewModelScope.launch {
             val outcome = syncEngine.startSignInOrScopeAuth(activity)
-            if (outcome is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet) {
-                onLaunchConsent(outcome.pendingIntent)
-            }
+            dispatchAuthOutcome(outcome, onLaunchConsent, onLaunchActivityConsent)
         }
     }
 
     fun handleDriveConsentResult(
         resultCode: Int,
         data: Intent?,
-        onLaunchConsent: (PendingIntent) -> Unit
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit
     ) {
         viewModelScope.launch {
             val outcome = syncEngine.completeConsentIntent(resultCode, data)
-            if (outcome is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet) {
-                onLaunchConsent(outcome.pendingIntent)
-            }
+            dispatchAuthOutcome(outcome, onLaunchConsent, onLaunchActivityConsent)
         }
     }
 
-    fun triggerManualDriveSync(activity: Activity?, onLaunchConsent: (PendingIntent) -> Unit) {
+    fun handleDriveFallbackActivityResult(
+        resultCode: Int,
+        data: Intent?,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit
+    ) {
+        viewModelScope.launch {
+            val outcome = syncEngine.completeFallbackActivityIntent(resultCode, data)
+            dispatchAuthOutcome(outcome, onLaunchConsent, onLaunchActivityConsent)
+        }
+    }
+
+    private fun dispatchAuthOutcome(
+        outcome: DriveSyncEngine.InteractiveAuthOutcome,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit
+    ) {
+        when (outcome) {
+            is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet -> {
+                onLaunchConsent(outcome.pendingIntent)
+            }
+
+            is DriveSyncEngine.InteractiveAuthOutcome.LaunchActivityConsent -> {
+                onLaunchActivityConsent(outcome.intent)
+            }
+
+            else -> Unit
+        }
+    }
+
+    fun triggerManualDriveSync(
+        activity: Activity?,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit
+    ) {
         val drive = _homeState.value.driveSync
         if (!drive.isSignedIn) {
             if (activity != null) {
-                startDriveSignIn(activity, onLaunchConsent)
+                startDriveSignIn(activity, onLaunchConsent, onLaunchActivityConsent)
             }
             return
         }
@@ -257,10 +289,13 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 signedInEmail = drive.signedInEmail
             )
             val pendingResolution = syncEngine.authManager.pendingResolutionIntent
+            val pendingFallbackIntent = syncEngine.authManager.pendingFallbackActivityIntent
             if (token == null && pendingResolution != null) {
                 onLaunchConsent(pendingResolution)
+            } else if (token == null && pendingFallbackIntent != null) {
+                onLaunchActivityConsent(pendingFallbackIntent)
             } else if (token == null && activity != null && syncEngine.isNetworkConnected()) {
-                startDriveSignIn(activity, onLaunchConsent)
+                startDriveSignIn(activity, onLaunchConsent, onLaunchActivityConsent)
             } else {
                 syncEngine.requestBackgroundSync(
                     emitToastOnError = true,

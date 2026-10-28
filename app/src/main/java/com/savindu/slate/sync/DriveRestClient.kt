@@ -642,8 +642,17 @@ class DriveRestClient(
                 ) {
                     throw DriveException.QuotaExceeded()
                 }
+                val rawBody = resp.bodyUtf8()
+                if (errReason.contains("accessNotConfigured", ignoreCase = true) ||
+                    rawBody.contains("SERVICE_DISABLED", ignoreCase = true) ||
+                    rawBody.contains("has not been used in project", ignoreCase = true)
+                ) {
+                    throw DriveException.PermissionDenied(
+                        "Google Drive API is disabled in your Cloud project — enable Google Drive API in Google Cloud Console"
+                    )
+                }
                 throw DriveException.PermissionDenied(
-                    parseDriveErrorMessage(resp.bodyUtf8()) ?: "Google Drive access denied"
+                    parseDriveErrorMessage(rawBody) ?: "Google Drive access denied"
                 )
             }
 

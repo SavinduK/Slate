@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -79,20 +80,44 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val boardState by viewModel.boardState.collectAsStateWithLifecycle()
 
-    // Google Identity Services OAuth consent launcher for Settings Drive sign-in
+    // Google Identity Services OAuth consent launcher + resilient Activity fallback launcher
     var launchHomeConsentRef by remember { mutableStateOf<(PendingIntent) -> Unit>({}) }
+    var launchHomeActivityConsentRef by remember { mutableStateOf<(Intent) -> Unit>({}) }
+
     val homeConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        viewModel.handleDriveConsentResult(result.resultCode, result.data) { nextPi ->
-            launchHomeConsentRef(nextPi)
-        }
+        viewModel.handleDriveConsentResult(
+            resultCode = result.resultCode,
+            data = result.data,
+            onLaunchConsent = { nextPi -> launchHomeConsentRef(nextPi) },
+            onLaunchActivityConsent = { fallbackIntent -> launchHomeActivityConsentRef(fallbackIntent) }
+        )
     }
+
+    val homeFallbackAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.handleDriveFallbackActivityResult(
+            resultCode = result.resultCode,
+            data = result.data,
+            onLaunchConsent = { nextPi -> launchHomeConsentRef(nextPi) },
+            onLaunchActivityConsent = { nextIntent -> launchHomeActivityConsentRef(nextIntent) }
+        )
+    }
+
     launchHomeConsentRef = { pendingIntent ->
         try {
             homeConsentLauncher.launch(
-                IntentSenderRequest.Builder(pendingIntent).build()
+                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
             )
+        } catch (_: Throwable) {
+        }
+    }
+
+    launchHomeActivityConsentRef = { activityIntent ->
+        try {
+            homeFallbackAuthLauncher.launch(activityIntent)
         } catch (_: Throwable) {
         }
     }
@@ -140,14 +165,16 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                     if (act != null) {
                         viewModel.startDriveSignIn(
                             activity = act,
-                            onLaunchConsent = launchHomeConsentRef
+                            onLaunchConsent = launchHomeConsentRef,
+                            onLaunchActivityConsent = launchHomeActivityConsentRef
                         )
                     }
                 },
                 onSyncNow = {
                     viewModel.triggerManualDriveSync(
                         activity = context.findHostActivity(),
-                        onLaunchConsent = launchHomeConsentRef
+                        onLaunchConsent = launchHomeConsentRef,
+                        onLaunchActivityConsent = launchHomeActivityConsentRef
                     )
                 },
                 onSignOutDrive = viewModel::signOutDrive

@@ -236,4 +236,33 @@ class ExampleRobolectricTest {
         assertEquals(null, switched.slateFolderId)
         assertTrue(switched.records.isEmpty())
     }
+
+    @Test
+    fun `drive auth manager handles non ok consent intent result without throwing error 8`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = SyncMetadataStore(context)
+        val authManager = com.savindu.slate.sync.DriveAuthManager(context, store)
+
+        // Null data + RESULT_CANCELED should return Cancelled cleanly rather than Failed(8)
+        val cancelledResult = authManager.handleConsentIntentResult(
+            resultCode = android.app.Activity.RESULT_CANCELED,
+            data = null,
+            pendingEmail = null,
+            pendingDisplayName = null
+        )
+        assertTrue(cancelledResult is com.savindu.slate.sync.DriveAuthManager.AuthStepResult.Cancelled)
+
+        // Non-null empty intent + RESULT_CANCELED previously threw ApiException(8) in getAuthorizationResultFromIntent;
+        // verify it no longer surfaces Failed("Drive permission failed (8)")
+        val emptyIntentResult = authManager.handleConsentIntentResult(
+            resultCode = android.app.Activity.RESULT_CANCELED,
+            data = android.content.Intent(),
+            pendingEmail = "user@example.com",
+            pendingDisplayName = "User"
+        )
+        assertFalse(
+            emptyIntentResult is com.savindu.slate.sync.DriveAuthManager.AuthStepResult.Failed &&
+                emptyIntentResult.message.contains("Drive permission failed (8)")
+        )
+    }
 }

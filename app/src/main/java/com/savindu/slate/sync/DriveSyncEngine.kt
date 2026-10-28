@@ -54,12 +54,15 @@ class DriveSyncEngine private constructor(context: Context) {
     private val _syncEvents = MutableSharedFlow<SyncNotice>(extraBufferCapacity = 8)
     val syncEvents: SharedFlow<SyncNotice> = _syncEvents.asSharedFlow()
 
-    // Pending state while waiting for GIS consent IntentSender result
+    // Pending state while waiting for GIS IntentSender or fallback Activity result
     @Volatile
     private var pendingConsentEmail: String? = null
 
     @Volatile
     private var pendingConsentName: String? = null
+
+    @Volatile
+    private var pendingFallbackIsGoogleSignInPicker: Boolean = true
 
     sealed interface SyncNotice {
         data class Toast(val message: String) : SyncNotice
@@ -69,6 +72,7 @@ class DriveSyncEngine private constructor(context: Context) {
     sealed interface InteractiveAuthOutcome {
         data object CompletedAndSyncing : InteractiveAuthOutcome
         data class LaunchConsentSheet(val pendingIntent: PendingIntent) : InteractiveAuthOutcome
+        data class LaunchActivityConsent(val intent: Intent) : InteractiveAuthOutcome
         data class CancelledOrFailed(val message: String?) : InteractiveAuthOutcome
     }
 
@@ -184,7 +188,6 @@ class DriveSyncEngine private constructor(context: Context) {
     suspend fun startSignInOrScopeAuth(activity: Activity): InteractiveAuthOutcome {
         val persisted = metaStore.readState()
 
-        // If a silent check already captured a consent PendingIntent, or run fresh interactive authorize
         _uiState.update {
             it.copy(
                 status = if (it.isSignedIn) SyncStatus.SYNCING else it.status,
@@ -198,6 +201,46 @@ class DriveSyncEngine private constructor(context: Context) {
             existingDisplayName = persisted.displayName
         )
 
+        return mapAuthStepResult(step)
+    }
+
+    suspend fun completeConsentIntent(resultCode: Int, data: Intent?): InteractiveAuthOutcome {
+        val persisted = metaStore.readState()
+        val emailHint = pendingConsentEmail ?: persisted.signedInEmail
+        val nameHint = pendingConsentName ?: persisted.displayName
+        pendingConsentEmail = null
+        pendingConsentName = null
+
+        val step = authManager.handleConsentIntentResult(
+            resultCode = resultCode,
+            data = data,
+            pendingEmail = emailHint,
+            pendingDisplayName = nameHint
+        )
+
+        return mapAuthStepResult(step)
+    }
+
+    suspend fun completeFallbackActivityIntent(resultCode: Int, data: Intent?): InteractiveAuthOutcome {
+        val persisted = metaStore.readState()
+        val emailHint = pendingConsentEmail ?: persisted.signedInEmail
+        val nameHint = pendingConsentName ?: persisted.displayName
+        val isPicker = pendingFallbackIsGoogleSignInPicker
+        pendingConsentEmail = null
+        pendingConsentName = null
+
+        val step = authManager.handleFallbackActivityResult(
+            resultCode = resultCode,
+            data = data,
+            isGoogleSignInPicker = isPicker,
+            pendingEmail = emailHint,
+            pendingDisplayName = nameHint
+        )
+
+        return mapAuthStepResult(step)
+    }
+
+    private suspend fun mapAuthStepResult(step: DriveAuthManager.AuthStepResult): InteractiveAuthOutcome {
         return when (step) {
             is DriveAuthManager.AuthStepResult.Authorized -> {
                 finalizeAuthorizedAccount(
@@ -215,39 +258,11 @@ class DriveSyncEngine private constructor(context: Context) {
                 InteractiveAuthOutcome.LaunchConsentSheet(step.pendingIntent)
             }
 
-            is DriveAuthManager.AuthStepResult.Cancelled -> {
-                restoreUiStateFromDisk()
-                InteractiveAuthOutcome.CancelledOrFailed(null)
-            }
-
-            is DriveAuthManager.AuthStepResult.Failed -> {
-                restoreUiStateFromDisk()
-                _syncEvents.tryEmit(SyncNotice.Toast(step.message))
-                InteractiveAuthOutcome.CancelledOrFailed(step.message)
-            }
-        }
-    }
-
-    suspend fun completeConsentIntent(resultCode: Int, data: Intent?): InteractiveAuthOutcome {
-        val persisted = metaStore.readState()
-        val step = authManager.handleConsentIntentResult(
-            resultCode = resultCode,
-            data = data,
-            pendingEmail = pendingConsentEmail ?: persisted.signedInEmail,
-            pendingDisplayName = pendingConsentName ?: persisted.displayName
-        )
-        pendingConsentEmail = null
-        pendingConsentName = null
-
-        return when (step) {
-            is DriveAuthManager.AuthStepResult.Authorized -> {
-                finalizeAuthorizedAccount(
-                    email = step.email,
-                    displayName = step.displayName,
-                    accessToken = step.accessToken,
-                    expiresAtMs = step.expiresAtMs
-                )
-                InteractiveAuthOutcome.CompletedAndSyncing
+            is DriveAuthManager.AuthStepResult.NeedsActivityConsentIntent -> {
+                pendingConsentEmail = step.pendingEmail
+                pendingConsentName = step.pendingDisplayName
+                pendingFallbackIsGoogleSignInPicker = step.isGoogleSignInPicker
+                InteractiveAuthOutcome.LaunchActivityConsent(step.intent)
             }
 
             is DriveAuthManager.AuthStepResult.Cancelled -> {
@@ -259,10 +274,6 @@ class DriveSyncEngine private constructor(context: Context) {
                 restoreUiStateFromDisk()
                 _syncEvents.tryEmit(SyncNotice.Toast(step.message))
                 InteractiveAuthOutcome.CancelledOrFailed(step.message)
-            }
-
-            is DriveAuthManager.AuthStepResult.NeedsConsentResolution -> {
-                InteractiveAuthOutcome.LaunchConsentSheet(step.pendingIntent)
             }
         }
     }
