@@ -1,16 +1,22 @@
 package com.example
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.savindu.slate.data.SlateRepository
+import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.SlateDocument
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.TextBoxItem
 import com.savindu.slate.model.ToolType
+import com.savindu.slate.sync.SlateCrdtMerger
+import com.savindu.slate.sync.SyncMetadataStore
 import com.savindu.slate.ui.canvas.StrokeRenderer
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,10 +36,13 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `slate repository saves and reloads strokes and text cleanly`() = runTest {
+    fun `slate repository saves v2 format with version and tombstones and deduplicates images by hash`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = SlateRepository(context)
         val created = repo.createNewSlate("Design Notes")
+
+        assertTrue(repo.getSlateBinaryFile(created.id).name == "slate_${created.id}.slate")
+        assertTrue(repo.getThumbnailFile(created.id).name == "slate_${created.id}.png")
 
         val stroke = StrokeItem(
             id = "s1",
@@ -45,7 +54,8 @@ class ExampleRobolectricTest {
                 StrokePoint(10f, 10f, 0.8f),
                 StrokePoint(45f, 30f, 0.9f),
                 StrokePoint(90f, 75f, 0.7f)
-            )
+            ),
+            updatedAt = 1_700_000_100L
         )
         val note = TextBoxItem(
             id = "t1",
@@ -54,24 +64,145 @@ class ExampleRobolectricTest {
             y = 140f,
             fontSize = 24f,
             scale = 1f,
-            colorArgb = 0xFF181C24L
+            colorArgb = 0xFF181C24L,
+            updatedAt = 1_700_000_200L
         )
         val updated = SlateDocument(
             id = created.id,
             title = "Design Notes",
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = 1_700_000_500L,
             strokes = listOf(stroke),
             texts = listOf(note),
-            images = emptyList()
+            images = emptyList(),
+            version = created.version,
+            titleUpdatedAt = 1_700_000_400L,
+            deletedItemIds = mapOf("erased_stroke_99" to 1_700_000_300L)
         )
-        repo.saveSlate(updated, isDarkCanvas = false)
+        val saved = repo.saveSlate(updated, isDarkCanvas = false)
+        assertTrue(saved.version > created.version)
 
         val reloaded = repo.loadSlate(created.id)
         assertNotNull(reloaded)
         assertEquals("Design Notes", reloaded!!.title)
+        assertEquals(saved.version, reloaded.version)
         assertEquals(1, reloaded.strokes.size)
+        assertEquals(1_700_000_100L, reloaded.strokes[0].updatedAt)
         assertEquals(3, reloaded.strokes[0].points.size)
         assertEquals("Liquid Glass UI", reloaded.texts[0].text)
+        assertEquals(1_700_000_300L, reloaded.deletedItemIds["erased_stroke_99"])
         assertTrue(StrokeRenderer.hitTestStroke(stroke, 45f, 30f, 8f))
+
+        // Verify SHA-256 content-addressed image storage deduplicates identical images
+        val bmpA = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(32, 144, 250))
+        }
+        val bmpB = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(32, 144, 250))
+        }
+        val importedA = repo.importBitmapDirectly(bmpA)
+        val importedB = repo.importBitmapDirectly(bmpB)
+        assertNotNull(importedA)
+        assertNotNull(importedB)
+        assertEquals(importedA!!.first, importedB!!.first)
+        assertTrue(importedA.first.startsWith("img_h_") && importedA.first.endsWith(".webp"))
+    }
+
+    @Test
+    fun `crdt merger combines concurrent items honors tombstones and applies LWW on move and scale`() {
+        val sharedStroke = StrokeItem(
+            id = "stroke_shared",
+            tool = ToolType.PEN,
+            colorArgb = 0xFF000000L,
+            size = 4f,
+            opacity = 1f,
+            points = listOf(StrokePoint(0f, 0f, 0.5f), StrokePoint(10f, 10f, 0.5f)),
+            updatedAt = 1000L
+        )
+        val localStroke = sharedStroke.copy(id = "stroke_local_only", updatedAt = 1200L)
+        val remoteStroke = sharedStroke.copy(id = "stroke_remote_only", updatedAt = 1300L)
+
+        val imageLocal = PlacedImageItem(
+            id = "img_1",
+            fileName = "img_h_abc.webp",
+            x = 50f,
+            y = 60f,
+            width = 200f,
+            height = 150f,
+            scale = 1.0f,
+            rotation = 0f,
+            updatedAt = 1500L
+        )
+        // Remote collaborator moved & scaled img_1 later at t=2200L
+        val imageRemoteNewer = imageLocal.copy(
+            x = 240f,
+            y = 310f,
+            scale = 1.75f,
+            rotation = 15f,
+            updatedAt = 2200L
+        )
+
+        val localDoc = SlateDocument(
+            id = "board_1",
+            title = "Local Title",
+            updatedAt = 2000L,
+            strokes = listOf(sharedStroke, localStroke),
+            texts = listOf(
+                TextBoxItem("txt_1", "Draft", 10f, 20f, 20f, 1f, 0xFF000000L, updatedAt = 2500L)
+            ),
+            images = listOf(imageLocal),
+            version = 3L,
+            titleUpdatedAt = 2600L,
+            deletedItemIds = emptyMap()
+        )
+
+        val remoteDoc = SlateDocument(
+            id = "board_1",
+            title = "Older Remote Title",
+            updatedAt = 2300L,
+            strokes = listOf(remoteStroke),
+            texts = listOf(
+                TextBoxItem("txt_1", "Old", 10f, 20f, 20f, 1f, 0xFF000000L, updatedAt = 1800L)
+            ),
+            images = listOf(imageRemoteNewer),
+            version = 4L,
+            titleUpdatedAt = 1900L,
+            // Remote erased stroke_shared at t=1900L (> 1000L)
+            deletedItemIds = mapOf("stroke_shared" to 1900L)
+        )
+
+        val merged = SlateCrdtMerger.mergeDocuments(localDoc, remoteDoc)
+
+        // Title uses LWW (local 2600L > remote 1900L)
+        assertEquals("Local Title", merged.title)
+        assertEquals(5L, merged.version) // max(3, 4) + 1
+
+        // stroke_shared was tombstoned; stroke_local_only & stroke_remote_only both survive
+        val strokeIds = merged.strokes.map { it.id }.toSet()
+        assertFalse("stroke_shared" in strokeIds)
+        assertTrue("stroke_local_only" in strokeIds)
+        assertTrue("stroke_remote_only" in strokeIds)
+
+        // txt_1 keeps local's newer edit ("Draft" at 2500L > "Old" at 1800L)
+        assertEquals("Draft", merged.texts.single().text)
+
+        // img_1 adopts remote's newer move/scale/rotation (2200L > 1500L)
+        val mergedImg = merged.images.single()
+        assertEquals(240f, mergedImg.x, 0.01f)
+        assertEquals(310f, mergedImg.y, 0.01f)
+        assertEquals(1.75f, mergedImg.scale, 0.01f)
+        assertEquals(15f, mergedImg.rotation, 0.01f)
+    }
+
+    @Test
+    fun `sync metadata store persists tombstones and offline trash queue`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = SyncMetadataStore(context)
+        store.markSlateDirty("slate_abc")
+        store.recordLocalSlateDeletion("slate_deleted_1", deletedAtMs = 99_000L)
+
+        val reloadedStore = SyncMetadataStore(context)
+        val state = reloadedStore.readState()
+        assertTrue(state.appDataSpace.records["slate_abc"]?.dirtyOffline == true)
+        assertEquals(99_000L, state.appDataSpace.deletedSlates["slate_deleted_1"])
     }
 }

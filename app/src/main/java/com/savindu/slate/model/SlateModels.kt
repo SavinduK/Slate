@@ -1,7 +1,6 @@
 package com.savindu.slate.model
 
 import androidx.compose.runtime.Immutable
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import kotlin.math.max
 import kotlin.math.min
@@ -12,6 +11,26 @@ enum class ToolType {
 
 enum class EraserMode {
     AREA, LINE
+}
+
+enum class SyncStatus {
+    SIGNED_OUT,
+    SYNCED,
+    SYNCING,
+    OFFLINE,
+    ERROR
+}
+
+@Immutable
+data class DriveSyncUiState(
+    val signedInEmail: String? = null,
+    val displayName: String? = null,
+    val useDriveFileScope: Boolean = false,
+    val status: SyncStatus = SyncStatus.SIGNED_OUT,
+    val lastSyncedAt: Long = 0L,
+    val errorMessage: String? = null
+) {
+    val isSignedIn: Boolean get() = !signedInEmail.isNullOrBlank()
 }
 
 @Immutable
@@ -28,7 +47,8 @@ data class StrokeItem(
     val colorArgb: Long, // e.g. 0xFF1A1E26
     val size: Float,
     val opacity: Float,
-    val points: List<StrokePoint>
+    val points: List<StrokePoint>,
+    val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun bounds(): Rect {
         if (points.isEmpty()) return Rect.Zero
@@ -55,7 +75,8 @@ data class TextBoxItem(
     val y: Float,
     val fontSize: Float = 22f,
     val scale: Float = 1f,
-    val colorArgb: Long = 0xFF1A1F2C
+    val colorArgb: Long = 0xFF1A1F2C,
+    val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun approximateBounds(): Rect {
         val lines = text.ifEmpty { "Type note…" }.split('\n')
@@ -71,13 +92,14 @@ data class TextBoxItem(
 @Immutable
 data class PlacedImageItem(
     val id: String,
-    val fileName: String, // Stored inside filesDir/slate_images/
+    val fileName: String, // Stored by SHA-256 content hash inside filesDir/images/
     val x: Float,
     val y: Float,
     val width: Float,
     val height: Float,
     val scale: Float = 1f,
-    val rotation: Float = 0f
+    val rotation: Float = 0f,
+    val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun bounds(): Rect {
         val cx = x + width / 2f
@@ -107,7 +129,8 @@ data class SlateSummary(
     val title: String,
     val updatedAt: Long,
     val strokeCount: Int,
-    val previewColorBgDark: Boolean = false
+    val previewColorBgDark: Boolean = false,
+    val version: Long = 1L
 )
 
 @Immutable
@@ -117,7 +140,10 @@ data class SlateDocument(
     val updatedAt: Long,
     val strokes: List<StrokeItem> = emptyList(),
     val texts: List<TextBoxItem> = emptyList(),
-    val images: List<PlacedImageItem> = emptyList()
+    val images: List<PlacedImageItem> = emptyList(),
+    val version: Long = 1L,
+    val titleUpdatedAt: Long = updatedAt,
+    val deletedItemIds: Map<String, Long> = emptyMap()
 ) {
     fun contentBounds(): Rect? {
         var minX = Float.POSITIVE_INFINITY

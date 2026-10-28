@@ -1,12 +1,16 @@
 package com.savindu.slate.ui.board
 
+import android.app.Activity
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -192,6 +196,24 @@ fun BoardScreen(
         if (uri != null) {
             val centerWorld = screenCenterToWorld(viewportSize, uiState.zoomScale, uiState.panOffset)
             viewModel.importImageUri(uri, centerWorld)
+        }
+    }
+
+    // Google Identity Services OAuth consent launcher (supports recursive consent if needed)
+    var launchConsentRef by remember { mutableStateOf<(PendingIntent) -> Unit>({}) }
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleDriveConsentResult(result.data) { nextPi ->
+            launchConsentRef(nextPi)
+        }
+    }
+    launchConsentRef = { pendingIntent ->
+        try {
+            driveConsentLauncher.launch(
+                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+            )
+        } catch (_: Throwable) {
         }
     }
 
@@ -773,6 +795,35 @@ fun BoardScreen(
                     ) {
                         val solidBgArgb = if (palette.isDark) 0xFF12151C.toInt() else 0xFFF7F8FA.toInt()
                         ShareExportGlassPopover(
+                            driveState = uiState.driveSync,
+                            isSharingCollaborator = uiState.isSharingCollaborator,
+                            onEnableDriveFileForSharing = {
+                                val act = context.findBoardActivity()
+                                if (act != null) {
+                                    if (!uiState.driveSync.isSignedIn) {
+                                        viewModel.startDriveSignIn(
+                                            activity = act,
+                                            forceDriveFileScope = true,
+                                            onLaunchConsent = launchConsentRef
+                                        )
+                                    } else {
+                                        viewModel.toggleDriveFileScope(
+                                            activity = act,
+                                            enabled = true,
+                                            onLaunchConsent = launchConsentRef
+                                        )
+                                    }
+                                }
+                            },
+                            onInviteCollaborator = { email ->
+                                viewModel.shareSlateWithCollaborator(
+                                    slateId = uiState.slateId,
+                                    collaboratorEmail = email
+                                ) {
+                                    focusManager.clearFocus()
+                                    viewModel.dismissPopoversAndSelections()
+                                }
+                            },
                             onExportShare = { solidBg ->
                                 viewModel.exportBoardForShare(
                                     solidBackground = solidBg,
@@ -1442,4 +1493,10 @@ private fun launchAndroidShareSheet(context: Context, uri: Uri, title: String) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     context.startActivity(chooser)
+}
+
+private tailrec fun Context.findBoardActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findBoardActivity()
+    else -> null
 }

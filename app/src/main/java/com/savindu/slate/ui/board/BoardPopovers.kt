@@ -59,11 +59,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.savindu.slate.model.DefaultColorSwatches
+import com.savindu.slate.model.DriveSyncUiState
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
 import com.savindu.slate.ui.components.GlassCapsule
 import com.savindu.slate.ui.components.GlassPillButton
+import com.savindu.slate.ui.components.ShareSlateCollaboratorSection
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.liquidGlass
@@ -470,18 +472,39 @@ fun ImportImageGlassPopover(
 }
 
 /**
- * Share PNG Glass Popover:
- * - Toggle between Solid Background and Transparent PNG
- * - Export & Share button
+ * Share Slate & Export PNG Glass Popover:
+ * - "Share slate" collaborator invitation via Google Drive Permissions API (requires drive.file scope)
+ * - Toggle between Solid Background and Transparent PNG + Export & Share button
  */
 @Composable
 fun ShareExportGlassPopover(
+    driveState: DriveSyncUiState,
+    isSharingCollaborator: Boolean,
+    onEnableDriveFileForSharing: () -> Unit,
+    onInviteCollaborator: (String) -> Unit,
     onExportShare: (solidBackground: Boolean) -> Unit
 ) {
     val palette = LocalSlatePalette.current
     var solidBg by remember { mutableStateOf(true) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 1. Live Google Drive Collaboration ("Share slate")
+        ShareSlateCollaboratorSection(
+            driveState = driveState,
+            isSharingCollaborator = isSharingCollaborator,
+            onEnableDriveFileForSharing = onEnableDriveFileForSharing,
+            onInviteCollaborator = onInviteCollaborator
+        )
+
+        // Subtle frosted glass divider
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.36f))
+        )
+
+        // 2. Export Slate as PNG
         Text(
             text = stringResource(R.string.share_title),
             style = MaterialTheme.typography.titleMedium,

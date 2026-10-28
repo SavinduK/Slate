@@ -3,9 +3,15 @@ package com.savindu.slate.ui.home
 import android.graphics.Bitmap
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,24 +44,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,22 +83,33 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.savindu.slate.data.SlateRepository
 import com.savindu.slate.model.SlateSummary
+import com.savindu.slate.model.SyncStatus
+import com.savindu.slate.ui.components.DriveSettingsGlassSection
+import com.savindu.slate.ui.components.GlassCapsule
 import com.savindu.slate.ui.components.GlassCircleButton
 import com.savindu.slate.ui.components.GlassPillButton
+import com.savindu.slate.ui.components.HomeTopBarDriveControl
 import com.savindu.slate.ui.components.ProvideLiquidGlassBackdrop
+import com.savindu.slate.ui.components.ShareSlateGlassModal
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.liquidGlass
@@ -97,24 +119,95 @@ import com.savindu.slate.ui.theme.LocalSlatePalette
 import com.savindu.slate.viewmodel.HomeUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 fun HomeScreen(
     uiState: HomeUiState,
     repository: SlateRepository,
+    onHomeReturned: () -> Unit,
+    onPullToRefresh: () -> Unit,
     onCreateNew: () -> Unit,
     onOpenSlate: (String) -> Unit,
     onRenameSlate: (String, String) -> Unit,
     onDeleteSlate: (String) -> Unit,
     onToggleDarkMode: () -> Unit,
-    onToggleHandDraw: () -> Unit
+    onToggleHandDraw: () -> Unit,
+    onSignInDrive: (forceDriveFileScope: Boolean?) -> Unit,
+    onSyncNow: () -> Unit,
+    onSignOutDrive: () -> Unit,
+    onToggleDriveFileScope: (Boolean) -> Unit,
+    onShareSlateCollaborator: (slateId: String, email: String, onDone: () -> Unit) -> Unit
 ) {
     val palette = LocalSlatePalette.current
+    val density = LocalDensity.current
     val backdropState = rememberLiquidGlassBackdrop()
 
     var showSettingsDropdown by remember { mutableStateOf(false) }
     var contextMenuSlate by remember { mutableStateOf<SlateSummary?>(null) }
     var renameDialogSlate by remember { mutableStateOf<SlateSummary?>(null) }
+    var shareModalSlate by remember { mutableStateOf<SlateSummary?>(null) }
+
+    // Trigger Drive & local slate reconciliation whenever HomeScreen enters/returns to foreground
+    LaunchedEffect(Unit) {
+        onHomeReturned()
+    }
+
+    // Lightweight custom Liquid Glass Pull-to-Refresh state
+    val pullTriggerPx = with(density) { 78.dp.toPx() }
+    val maxPullPx = with(density) { 128.dp.toPx() }
+    var rawPullOffsetPx by remember { mutableFloatStateOf(0f) }
+    val isRefreshingNow = uiState.isPullRefreshing || uiState.driveSync.status == SyncStatus.SYNCING
+    val currentRefreshing by rememberUpdatedState(isRefreshingNow)
+    val currentOnPullRefresh by rememberUpdatedState(onPullToRefresh)
+
+    LaunchedEffect(uiState.isPullRefreshing) {
+        if (!uiState.isPullRefreshing) {
+            rawPullOffsetPx = 0f
+        }
+    }
+
+    val pullNestedScroll = remember(pullTriggerPx, maxPullPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                // Consume upward scroll first when user pushed down & now drags back up
+                if (source == NestedScrollSource.UserInput && available.y < 0f && rawPullOffsetPx > 0f) {
+                    val consumedY = available.y.coerceAtLeast(-rawPullOffsetPx)
+                    rawPullOffsetPx = (rawPullOffsetPx + consumedY).coerceAtLeast(0f)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && !currentRefreshing) {
+                    rawPullOffsetPx = (rawPullOffsetPx + available.y * 0.52f).coerceAtMost(maxPullPx)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (rawPullOffsetPx >= pullTriggerPx && !currentRefreshing) {
+                    rawPullOffsetPx = pullTriggerPx * 0.72f
+                    currentOnPullRefresh()
+                } else {
+                    rawPullOffsetPx = 0f
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val animatedPullPx by animateFloatAsState(
+        targetValue = if (uiState.isPullRefreshing) pullTriggerPx * 0.72f else rawPullOffsetPx,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "homePullOffset"
+    )
 
     ProvideLiquidGlassBackdrop(backdropState = backdropState) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -158,20 +251,22 @@ fun HomeScreen(
                 }
             }
 
-            // 2. Foreground Content (Header, 2-Column Glass Cards Grid, Floating "New" Pill)
+            // 2. Foreground Content (Header with Drive Sync Control, Pull-to-Refresh 2-Column Glass Grid, Floating "New" Pill)
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val columns = if (maxWidth >= 840.dp) 3 else 2
+                val compactDriveLabel = maxWidth < 355.dp
+                val headerFontSize = if (maxWidth < 410.dp) 36.sp else 44.sp
 
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
                 ) {
-                    // Header: Large light-weight "Slates" title + Top-Right Settings Glass Circle Button
+                    // Header: Large light-weight "Slates" title + Top-Right Drive Sync Pill/Status + Settings Button
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -179,55 +274,179 @@ fun HomeScreen(
                             text = stringResource(R.string.home_title),
                             style = MaterialTheme.typography.displayLarge.copy(
                                 fontWeight = FontWeight.Light,
-                                fontSize = 44.sp
+                                fontSize = headerFontSize
                             ),
                             color = palette.textPrimary,
+                            maxLines = 1,
                             modifier = Modifier.testTag("home_title_text")
                         )
 
-                        GlassCircleButton(
-                            icon = SlateIconType.SETTINGS,
-                            contentDescription = stringResource(R.string.action_settings),
-                            onClick = { showSettingsDropdown = !showSettingsDropdown },
-                            size = 48.dp,
-                            iconSize = 24.dp,
-                            active = showSettingsDropdown,
-                            testTagName = "home_settings_button"
-                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            HomeTopBarDriveControl(
+                                driveState = uiState.driveSync,
+                                compactLabel = compactDriveLabel,
+                                onSignInClick = { onSignInDrive(null) },
+                                onSyncNowClick = onSyncNow
+                            )
+
+                            GlassCircleButton(
+                                icon = SlateIconType.SETTINGS,
+                                contentDescription = stringResource(R.string.action_settings),
+                                onClick = { showSettingsDropdown = !showSettingsDropdown },
+                                size = 48.dp,
+                                iconSize = 24.dp,
+                                active = showSettingsDropdown,
+                                testTagName = "home_settings_button"
+                            )
+                        }
                     }
 
-                    if (!uiState.isLoading && uiState.slates.isEmpty()) {
-                        EmptySlatesView(
-                            onCreateFirst = onCreateNew,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        )
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(columns),
-                            contentPadding = PaddingValues(
-                                start = 20.dp,
-                                end = 20.dp,
-                                top = 4.dp,
-                                bottom = 120.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .testTag("slates_grid")
+                    // Pull-to-Refresh Container wrapping Empty State & Grid
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .nestedScroll(pullNestedScroll)
+                    ) {
+                        val contentOffsetY = (animatedPullPx * 0.55f).roundToInt()
+
+                        if (!uiState.isLoading && uiState.slates.isEmpty()) {
+                            EmptySlatesView(
+                                onCreateFirst = onCreateNew,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .offset { IntOffset(0, contentOffsetY) }
+                            )
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns),
+                                contentPadding = PaddingValues(
+                                    start = 20.dp,
+                                    end = 20.dp,
+                                    top = 4.dp,
+                                    bottom = 120.dp
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .offset { IntOffset(0, contentOffsetY) }
+                                    .testTag("slates_grid")
+                            ) {
+                                items(
+                                    items = uiState.slates,
+                                    key = { it.id }
+                                ) { slate ->
+                                    SlateGridGlassCard(
+                                        slate = slate,
+                                        repository = repository,
+                                        onClick = { onOpenSlate(slate.id) },
+                                        onLongPress = { contextMenuSlate = slate }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Liquid Glass Pull-to-Refresh Pill Indicator
+                        if (animatedPullPx > 6f || uiState.isPullRefreshing) {
+                            val pullFraction = (animatedPullPx / pullTriggerPx).coerceIn(0f, 1.2f)
+                            val spinTransition = rememberInfiniteTransition(label = "pullSyncSpin")
+                            val spinAngle by spinTransition.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 360f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 1000, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "pullSyncAngle"
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 6.dp)
+                                    .graphicsLayer {
+                                        alpha = (pullFraction * 1.25f).coerceIn(0f, 1f)
+                                        val s = (0.85f + 0.15f * pullFraction.coerceAtMost(1f))
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                            ) {
+                                GlassCapsule(
+                                    cornerRadius = 999.dp,
+                                    modifier = Modifier.testTag("pull_to_refresh_indicator")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SlateVectorIcon(
+                                            icon = SlateIconType.SYNC_ARROWS,
+                                            contentDescription = null,
+                                            size = 16.dp,
+                                            tint = palette.iconTint,
+                                            modifier = Modifier.graphicsLayer {
+                                                rotationZ = if (uiState.isPullRefreshing) {
+                                                    spinAngle
+                                                } else {
+                                                    pullFraction * 180f
+                                                }
+                                            }
+                                        )
+                                        Text(
+                                            text = when {
+                                                uiState.isPullRefreshing -> stringResource(R.string.sync_status_syncing)
+                                                rawPullOffsetPx >= pullTriggerPx -> stringResource(R.string.release_to_sync)
+                                                else -> stringResource(R.string.pull_to_sync)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Subtle Liquid Glass Status / Error Toast on HomeScreen
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 24.dp, vertical = 92.dp)
+                ) {
+                    AnimatedVisibility(
+                        visible = uiState.toastMessage != null,
+                        enter = fadeIn() + scaleIn(initialScale = 0.90f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.90f)
+                    ) {
+                        GlassCapsule(
+                            cornerRadius = 999.dp,
+                            modifier = Modifier.testTag("home_glass_toast")
                         ) {
-                            items(
-                                items = uiState.slates,
-                                key = { it.id }
-                            ) { slate ->
-                                SlateGridGlassCard(
-                                    slate = slate,
-                                    repository = repository,
-                                    onClick = { onOpenSlate(slate.id) },
-                                    onLongPress = { contextMenuSlate = slate }
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SlateVectorIcon(
+                                    icon = SlateIconType.CLOUD_SYNC,
+                                    contentDescription = null,
+                                    size = 16.dp,
+                                    tint = palette.iconTint
+                                )
+                                Text(
+                                    text = uiState.toastMessage.orEmpty(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.textPrimary
                                 )
                             }
                         }
@@ -269,9 +488,8 @@ fun HomeScreen(
                 }
             }
 
-            // 3. Top-Right Liquid Glass Settings Dropdown
+            // 3. Top-Right Liquid Glass Settings Dropdown (includes Google Drive Sync, Account, Sign Out & Scope Toggle)
             if (showSettingsDropdown) {
-                // Invisible outside-tap catcher
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -287,7 +505,7 @@ fun HomeScreen(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = 74.dp, end = 24.dp)
+                    .padding(top = 74.dp, end = 20.dp, start = 20.dp)
             ) {
                 AnimatedVisibility(
                     visible = showSettingsDropdown,
@@ -307,17 +525,33 @@ fun HomeScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .widthIn(min = 236.dp, max = 280.dp)
+                            .widthIn(min = 278.dp, max = 336.dp)
                             .liquidGlass(shape = RoundedCornerShape(28.dp))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 onClick = {}
                             )
+                            .verticalScroll(rememberScrollState())
                             .padding(14.dp)
                             .testTag("home_settings_dropdown"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        DriveSettingsGlassSection(
+                            driveState = uiState.driveSync,
+                            onSignInClick = { onSignInDrive(null) },
+                            onSyncNowClick = onSyncNow,
+                            onSignOutClick = onSignOutDrive,
+                            onToggleDriveFileScope = onToggleDriveFileScope
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.36f))
+                        )
+
                         val handDrawLabel = if (uiState.handDrawEnabled) {
                             stringResource(R.string.turn_off_hand_draw)
                         } else {
@@ -354,7 +588,7 @@ fun HomeScreen(
                 }
             }
 
-            // 4. Long-press Liquid Glass Context Menu (Rename / Delete)
+            // 4. Long-press Liquid Glass Context Menu (Share Slate / Rename / Delete)
             AnimatedVisibility(
                 visible = contextMenuSlate != null,
                 enter = fadeIn() + scaleIn(
@@ -399,6 +633,17 @@ fun HomeScreen(
                             )
 
                             GlassContextActionPill(
+                                icon = SlateIconType.USER_PLUS,
+                                label = stringResource(R.string.share_slate_title),
+                                tint = palette.textPrimary,
+                                testTag = "context_share_slate_button",
+                                onClick = {
+                                    contextMenuSlate = null
+                                    shareModalSlate = targetSlate
+                                }
+                            )
+
+                            GlassContextActionPill(
                                 icon = SlateIconType.EDIT,
                                 label = stringResource(R.string.rename_slate),
                                 tint = palette.textPrimary,
@@ -422,6 +667,35 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // 4b. Share Slate Collaborator Liquid Glass Modal
+            AnimatedVisibility(
+                visible = shareModalSlate != null,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                exit = fadeOut() + scaleOut(targetScale = 0.92f)
+            ) {
+                val targetSlate = shareModalSlate
+                if (targetSlate != null) {
+                    ShareSlateGlassModal(
+                        slateTitle = targetSlate.title,
+                        driveState = uiState.driveSync,
+                        isSharingCollaborator = uiState.isSharingCollaborator,
+                        onDismiss = { shareModalSlate = null },
+                        onEnableDriveFileForSharing = {
+                            if (!uiState.driveSync.isSignedIn) {
+                                onSignInDrive(true)
+                            } else {
+                                onToggleDriveFileScope(true)
+                            }
+                        },
+                        onInviteCollaborator = { email ->
+                            onShareSlateCollaborator(targetSlate.id, email) {
+                                shareModalSlate = null
+                            }
+                        }
+                    )
                 }
             }
 

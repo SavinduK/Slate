@@ -41,7 +41,12 @@ enum class SlateIconType {
     PHOTO,
     CLOSE,
     SETTINGS,
-    HAND
+    HAND,
+    CLOUD_SYNC,
+    SYNC_ARROWS,
+    USER_PLUS,
+    LOGOUT,
+    FOLDER
 }
 
 /**
@@ -90,6 +95,11 @@ fun SlateVectorIcon(
             SlateIconType.CLOSE -> drawClose(w, h, tint, stroke)
             SlateIconType.SETTINGS -> drawSettings(w, h, tint, stroke, sw)
             SlateIconType.HAND -> drawHandDraw(w, h, tint, stroke)
+            SlateIconType.CLOUD_SYNC -> drawCloudSync(w, h, tint, stroke)
+            SlateIconType.SYNC_ARROWS -> drawSyncArrows(w, h, tint, stroke)
+            SlateIconType.USER_PLUS -> drawUserPlus(w, h, tint, stroke)
+            SlateIconType.LOGOUT -> drawLogout(w, h, tint, stroke)
+            SlateIconType.FOLDER -> drawFolder(w, h, tint, stroke)
         }
     }
 }
@@ -464,4 +474,130 @@ private fun DrawScope.drawHandDraw(w: Float, h: Float, tint: Color, stroke: Stro
         quadraticTo(w * 0.30f, h * 0.56f, w * 0.43f, h * 0.56f)
     }
     drawPath(finger, tint, style = stroke)
+}
+
+private fun DrawScope.drawCloudSync(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val cloud = Path().apply {
+        moveTo(w * 0.27f, h * 0.72f)
+        quadraticTo(w * 0.13f, h * 0.72f, w * 0.13f, h * 0.57f)
+        quadraticTo(w * 0.13f, h * 0.43f, w * 0.27f, h * 0.42f)
+        quadraticTo(w * 0.31f, h * 0.24f, w * 0.50f, h * 0.24f)
+        quadraticTo(w * 0.68f, h * 0.24f, w * 0.73f, h * 0.40f)
+        quadraticTo(w * 0.87f, h * 0.41f, w * 0.87f, h * 0.56f)
+        quadraticTo(w * 0.87f, h * 0.72f, w * 0.71f, h * 0.72f)
+        lineTo(w * 0.27f, h * 0.72f)
+    }
+    drawPath(cloud, tint, style = stroke)
+    val arrow = Path().apply {
+        moveTo(w * 0.40f, h * 0.54f)
+        lineTo(w * 0.50f, h * 0.44f)
+        lineTo(w * 0.60f, h * 0.54f)
+    }
+    drawPath(arrow, tint, style = stroke)
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.50f, h * 0.45f),
+        end = Offset(w * 0.50f, h * 0.65f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawSyncArrows(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val topArc = Path().apply {
+        moveTo(w * 0.22f, h * 0.46f)
+        quadraticTo(w * 0.26f, h * 0.20f, w * 0.52f, h * 0.20f)
+        quadraticTo(w * 0.72f, h * 0.20f, w * 0.78f, h * 0.38f)
+    }
+    drawPath(topArc, tint, style = stroke)
+    val topTip = Path().apply {
+        moveTo(w * 0.65f, h * 0.38f)
+        lineTo(w * 0.79f, h * 0.40f)
+        lineTo(w * 0.80f, h * 0.26f)
+    }
+    drawPath(topTip, tint, style = stroke)
+
+    val botArc = Path().apply {
+        moveTo(w * 0.78f, h * 0.54f)
+        quadraticTo(w * 0.74f, h * 0.80f, w * 0.48f, h * 0.80f)
+        quadraticTo(w * 0.28f, h * 0.80f, w * 0.22f, h * 0.62f)
+    }
+    drawPath(botArc, tint, style = stroke)
+    val botTip = Path().apply {
+        moveTo(w * 0.35f, h * 0.62f)
+        lineTo(w * 0.21f, h * 0.60f)
+        lineTo(w * 0.20f, h * 0.74f)
+    }
+    drawPath(botTip, tint, style = stroke)
+}
+
+private fun DrawScope.drawUserPlus(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawCircle(
+        color = tint,
+        radius = w * 0.15f,
+        center = Offset(w * 0.40f, h * 0.34f),
+        style = stroke
+    )
+    val shoulders = Path().apply {
+        moveTo(w * 0.16f, h * 0.78f)
+        quadraticTo(w * 0.16f, h * 0.56f, w * 0.40f, h * 0.56f)
+        quadraticTo(w * 0.64f, h * 0.56f, w * 0.64f, h * 0.78f)
+    }
+    drawPath(shoulders, tint, style = stroke)
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.77f, h * 0.38f),
+        end = Offset(w * 0.77f, h * 0.60f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.66f, h * 0.49f),
+        end = Offset(w * 0.88f, h * 0.49f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawLogout(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val door = Path().apply {
+        moveTo(w * 0.46f, h * 0.20f)
+        lineTo(w * 0.26f, h * 0.20f)
+        quadraticTo(w * 0.19f, h * 0.20f, w * 0.19f, h * 0.28f)
+        lineTo(w * 0.19f, h * 0.72f)
+        quadraticTo(w * 0.19f, h * 0.80f, w * 0.26f, h * 0.80f)
+        lineTo(w * 0.46f, h * 0.80f)
+    }
+    drawPath(door, tint, style = stroke)
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.38f, h * 0.50f),
+        end = Offset(w * 0.82f, h * 0.50f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    val tip = Path().apply {
+        moveTo(w * 0.66f, h * 0.34f)
+        lineTo(w * 0.83f, h * 0.50f)
+        lineTo(w * 0.66f, h * 0.66f)
+    }
+    drawPath(tip, tint, style = stroke)
+}
+
+private fun DrawScope.drawFolder(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val path = Path().apply {
+        moveTo(w * 0.16f, h * 0.30f)
+        quadraticTo(w * 0.16f, h * 0.22f, w * 0.24f, h * 0.22f)
+        lineTo(w * 0.42f, h * 0.22f)
+        lineTo(w * 0.50f, h * 0.32f)
+        lineTo(w * 0.76f, h * 0.32f)
+        quadraticTo(w * 0.84f, h * 0.32f, w * 0.84f, h * 0.40f)
+        lineTo(w * 0.84f, h * 0.70f)
+        quadraticTo(w * 0.84f, h * 0.78f, w * 0.76f, h * 0.78f)
+        lineTo(w * 0.24f, h * 0.78f)
+        quadraticTo(w * 0.16f, h * 0.78f, w * 0.16f, h * 0.70f)
+        close()
+    }
+    drawPath(path, tint, style = stroke)
 }

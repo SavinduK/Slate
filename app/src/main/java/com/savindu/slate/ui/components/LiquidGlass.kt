@@ -665,6 +665,7 @@ fun GlassPillButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
     active: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -673,7 +674,7 @@ fun GlassPillButton(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
+        targetValue = if (isPressed && enabled) 0.94f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
@@ -681,12 +682,14 @@ fun GlassPillButton(
         label = "pillScale"
     )
     val pressBrighten by animateFloatAsState(
-        targetValue = if (isPressed) palette.glassPressedBrightenAlpha else 0f,
+        targetValue = if (isPressed && enabled) palette.glassPressedBrightenAlpha else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "pillBrighten"
     )
 
-    val clickMod = if (onLongClick != null) {
+    val clickMod = if (!enabled) {
+        Modifier
+    } else if (onLongClick != null) {
         Modifier.pointerInput(onClick, onLongClick) {
             detectTapGestures(
                 onTap = { onClick() },
@@ -697,6 +700,7 @@ fun GlassPillButton(
         Modifier.clickable(
             interactionSource = interactionSource,
             indication = null,
+            enabled = true,
             onClick = onClick
         )
     }
@@ -707,6 +711,7 @@ fun GlassPillButton(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                alpha = if (enabled) 1f else 0.5f
             }
             .liquidGlass(
                 shape = CircleShape,

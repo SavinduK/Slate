@@ -1,11 +1,18 @@
 package com.savindu.slate
 
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,6 +21,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -64,8 +75,27 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SlateAppNavHost(viewModel: SlateViewModel) {
     val navController = rememberNavController()
+    val context = LocalContext.current
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val boardState by viewModel.boardState.collectAsStateWithLifecycle()
+
+    // Google Identity Services OAuth consent launcher for HomeScreen Drive sign-in & scope switching
+    var launchHomeConsentRef by remember { mutableStateOf<(PendingIntent) -> Unit>({}) }
+    val homeConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleDriveConsentResult(result.data) { nextPi ->
+            launchHomeConsentRef(nextPi)
+        }
+    }
+    launchHomeConsentRef = { pendingIntent ->
+        try {
+            homeConsentLauncher.launch(
+                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+            )
+        } catch (_: Throwable) {
+        }
+    }
 
     NavHost(
         navController = navController,
@@ -87,6 +117,8 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
             HomeScreen(
                 uiState = homeState,
                 repository = viewModel.repository,
+                onHomeReturned = viewModel::onHomeScreenReturned,
+                onPullToRefresh = viewModel::pullToRefreshHome,
                 onCreateNew = {
                     viewModel.createAndOpenSlate { newId ->
                         navController.navigate(SlateRoutes.boardRoute(newId))
@@ -102,7 +134,38 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                     viewModel.deleteSlateFromHome(id)
                 },
                 onToggleDarkMode = viewModel::toggleDarkMode,
-                onToggleHandDraw = viewModel::toggleHandDraw
+                onToggleHandDraw = viewModel::toggleHandDraw,
+                onSignInDrive = { forceDriveFile ->
+                    val act = context.findHostActivity()
+                    if (act != null) {
+                        viewModel.startDriveSignIn(
+                            activity = act,
+                            forceDriveFileScope = forceDriveFile,
+                            onLaunchConsent = launchHomeConsentRef
+                        )
+                    }
+                },
+                onSyncNow = {
+                    viewModel.triggerManualDriveSync(
+                        activity = context.findHostActivity(),
+                        onLaunchConsent = launchHomeConsentRef
+                    )
+                },
+                onSignOutDrive = viewModel::signOutDrive,
+                onToggleDriveFileScope = { enabled ->
+                    viewModel.toggleDriveFileScope(
+                        activity = context.findHostActivity(),
+                        enabled = enabled,
+                        onLaunchConsent = launchHomeConsentRef
+                    )
+                },
+                onShareSlateCollaborator = { slateId, email, onDone ->
+                    viewModel.shareSlateWithCollaborator(
+                        slateId = slateId,
+                        collaboratorEmail = email,
+                        onSuccess = onDone
+                    )
+                }
             )
         }
 
@@ -126,4 +189,10 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
             )
         }
     }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
 }

@@ -1,6 +1,9 @@
 package com.savindu.slate.viewmodel
 
+import android.app.Activity
 import android.app.Application
+import android.app.PendingIntent
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
@@ -9,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.savindu.slate.data.SlateRepository
 import com.savindu.slate.model.BoardSnapshot
 import com.savindu.slate.model.DefaultFavourites
+import com.savindu.slate.model.DriveSyncUiState
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.SlateDocument
@@ -18,6 +22,7 @@ import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.TextBoxItem
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
+import com.savindu.slate.sync.DriveSyncEngine
 import com.savindu.slate.ui.canvas.StrokeRenderer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -43,8 +48,12 @@ enum class ActivePopover {
 data class HomeUiState(
     val slates: List<SlateSummary> = emptyList(),
     val isLoading: Boolean = true,
+    val isPullRefreshing: Boolean = false,
     val darkMode: Boolean = false,
-    val handDrawEnabled: Boolean = false
+    val handDrawEnabled: Boolean = false,
+    val driveSync: DriveSyncUiState = DriveSyncUiState(),
+    val isSharingCollaborator: Boolean = false,
+    val toastMessage: String? = null
 )
 
 data class BoardUiState(
@@ -93,6 +102,10 @@ data class BoardUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
 
+    // Drive Sync & Collaboration state
+    val driveSync: DriveSyncUiState = DriveSyncUiState(),
+    val isSharingCollaborator: Boolean = false,
+
     // Feedback indicators
     val showSavedBadge: Boolean = false,
     val toastMessage: String? = null,
@@ -101,7 +114,8 @@ data class BoardUiState(
 
 class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
-    val repository = SlateRepository(application.applicationContext)
+    private val syncEngine = DriveSyncEngine.getInstance(application.applicationContext)
+    val repository: SlateRepository = syncEngine.repository
 
     private val _homeState = MutableStateFlow(HomeUiState())
     val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
@@ -111,11 +125,17 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     private val undoStack = ArrayDeque<BoardSnapshot>()
     private val redoStack = ArrayDeque<BoardSnapshot>()
+    private val sessionDeletedItemIds = LinkedHashMap<String, Long>()
+    private var openDocVersion: Long = 1L
+    private var openDocTitleUpdatedAt: Long = 0L
+
     private var lineEraseSnapshotCaptured = false
     private var isDirty = false
     private var autoSaveJob: Job? = null
+    private var collabPollJob: Job? = null
     private var savedBadgeJob: Job? = null
     private var toastJob: Job? = null
+    private var homeToastJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -139,6 +159,29 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshSlates()
         }
+
+        // Observe Google Drive Sync UI State
+        viewModelScope.launch {
+            syncEngine.uiState.collect { driveUi ->
+                _homeState.update { it.copy(driveSync = driveUi) }
+                _boardState.update { it.copy(driveSync = driveUi) }
+            }
+        }
+
+        // Observe Drive Sync events (subtle glass toasts & remote slate list updates)
+        viewModelScope.launch {
+            syncEngine.syncEvents.collect { event ->
+                when (event) {
+                    is DriveSyncEngine.SyncNotice.LocalSlatesUpdated -> {
+                        refreshSlates()
+                    }
+                    is DriveSyncEngine.SyncNotice.Toast -> {
+                        showHomeToast(event.message)
+                        showToast(event.message)
+                    }
+                }
+            }
+        }
     }
 
     fun refreshSlates() {
@@ -148,10 +191,130 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Called when returning to HomeScreen so remote Drive changes are reconciled immediately.
+     */
+    fun onHomeScreenReturned() {
+        refreshSlates()
+        if (_homeState.value.driveSync.isSignedIn) {
+            syncEngine.requestBackgroundSync(emitToastOnError = false)
+        }
+    }
+
+    /**
+     * Pull-to-refresh handler on HomeScreen: syncs Drive (if signed in) and reloads slates.
+     */
+    fun pullToRefreshHome() {
+        if (_homeState.value.isPullRefreshing) return
+        viewModelScope.launch {
+            _homeState.update { it.copy(isPullRefreshing = true) }
+            if (_homeState.value.driveSync.isSignedIn) {
+                syncEngine.syncAll(emitToastOnError = true)
+            } else {
+                delay(280L)
+            }
+            val list = repository.listSlates()
+            _homeState.update { it.copy(slates = list, isLoading = false, isPullRefreshing = false) }
+        }
+    }
+
+    // --- Google Drive Sign-In, Scope Toggle, Sync Now & Collaboration ---
+
+    fun startDriveSignIn(
+        activity: Activity,
+        forceDriveFileScope: Boolean? = null,
+        onLaunchConsent: (PendingIntent) -> Unit
+    ) {
+        viewModelScope.launch {
+            val outcome = syncEngine.startSignInOrScopeAuth(activity, forceDriveFileScope)
+            if (outcome is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet) {
+                onLaunchConsent(outcome.pendingIntent)
+            }
+        }
+    }
+
+    fun handleDriveConsentResult(
+        data: Intent?,
+        onLaunchConsent: (PendingIntent) -> Unit
+    ) {
+        viewModelScope.launch {
+            val outcome = syncEngine.completeConsentIntent(data)
+            if (outcome is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet) {
+                onLaunchConsent(outcome.pendingIntent)
+            }
+        }
+    }
+
+    fun toggleDriveFileScope(
+        activity: Activity?,
+        enabled: Boolean,
+        onLaunchConsent: (PendingIntent) -> Unit
+    ) {
+        viewModelScope.launch {
+            val outcome = syncEngine.setUseDriveFileScope(activity, enabled)
+            if (outcome is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet) {
+                onLaunchConsent(outcome.pendingIntent)
+            }
+        }
+    }
+
+    fun triggerManualDriveSync(activity: Activity?, onLaunchConsent: (PendingIntent) -> Unit) {
+        val drive = _homeState.value.driveSync
+        if (!drive.isSignedIn) {
+            if (activity != null) {
+                startDriveSignIn(activity, null, onLaunchConsent)
+            }
+            return
+        }
+        viewModelScope.launch {
+            // Check if silent token still valid; if re-consent needed and activity present, prompt cleanly
+            val token = syncEngine.authManager.getValidAccessToken(
+                useDriveFileScope = drive.useDriveFileScope,
+                signedInEmail = drive.signedInEmail
+            )
+            if (token == null && activity != null && syncEngine.isNetworkConnected()) {
+                startDriveSignIn(activity, drive.useDriveFileScope, onLaunchConsent)
+            } else {
+                syncEngine.requestBackgroundSync(emitToastOnError = true)
+            }
+        }
+    }
+
+    fun signOutDrive() {
+        viewModelScope.launch {
+            syncEngine.signOut()
+        }
+    }
+
+    fun shareSlateWithCollaborator(
+        slateId: String,
+        collaboratorEmail: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_boardState.value.isSharingCollaborator || _homeState.value.isSharingCollaborator) return
+        viewModelScope.launch {
+            _boardState.update { it.copy(isSharingCollaborator = true) }
+            _homeState.update { it.copy(isSharingCollaborator = true) }
+            try {
+                if (_boardState.value.slateId == slateId && isDirty) {
+                    saveCurrentBoardInternal(showBadge = false)
+                }
+                val result = syncEngine.shareSlateWithCollaborator(slateId, collaboratorEmail)
+                if (result.isSuccess) {
+                    onSuccess()
+                }
+            } finally {
+                _boardState.update { it.copy(isSharingCollaborator = false) }
+                _homeState.update { it.copy(isSharingCollaborator = false) }
+            }
+        }
+    }
+
+    // --- Theme & Hand Draw Preferences ---
+
     fun toggleDarkMode() {
         val nextDark = !_homeState.value.darkMode
         _homeState.update { it.copy(darkMode = nextDark) }
-        // Intelligently flip default black/white pen & text ink if untouched so strokes stay visible
         _boardState.update { s ->
             val updatedPen = when {
                 nextDark && s.penColor == 0xFF181C24L -> 0xFFF4F7FCL
@@ -190,13 +353,15 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Slate Lifecycle & Persistence ---
+
     fun createAndOpenSlate(onCreated: (String) -> Unit) {
         viewModelScope.launch {
-            // Save current board if open and dirty before switching
             if (_boardState.value.slateId.isNotEmpty() && isDirty) {
                 saveCurrentBoardInternal(showBadge = false)
             }
             val doc = repository.createNewSlate("Untitled Slate")
+            syncEngine.onLocalSlateSaved(doc.id)
             refreshSlates()
             onCreated(doc.id)
         }
@@ -205,6 +370,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun renameSlateFromHome(slateId: String, newTitle: String) {
         viewModelScope.launch {
             repository.renameSlate(slateId, newTitle)
+            syncEngine.onLocalSlateSaved(slateId)
             refreshSlates()
         }
     }
@@ -212,6 +378,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSlateFromHome(slateId: String) {
         viewModelScope.launch {
             repository.deleteSlate(slateId)
+            syncEngine.onLocalSlateDeleted(slateId)
             refreshSlates()
         }
     }
@@ -219,13 +386,19 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun openBoard(slateId: String) {
         if (_boardState.value.slateId == slateId) {
             startAutoSaveLoop()
+            startCollaborationPollLoop(slateId)
             return
         }
         viewModelScope.launch {
             val doc = repository.loadSlate(slateId) ?: repository.createNewSlate("Untitled Slate")
             undoStack.clear()
             redoStack.clear()
+            sessionDeletedItemIds.clear()
+            sessionDeletedItemIds.putAll(doc.deletedItemIds)
+            openDocVersion = doc.version
+            openDocTitleUpdatedAt = doc.titleUpdatedAt
             isDirty = false
+
             val isDark = _homeState.value.darkMode
             val defaultInk = if (isDark) 0xFFF4F7FCL else 0xFF181C24L
 
@@ -250,6 +423,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             startAutoSaveLoop()
+            startCollaborationPollLoop(doc.id)
         }
     }
 
@@ -257,9 +431,81 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
             while (true) {
-                delay(60_000L) // Autosave every 1 minute while editing
+                delay(60_000L) // Autosave every 1 minute while editing -> triggers Drive sync
                 if (_boardState.value.slateId.isNotEmpty() && isDirty) {
                     saveCurrentBoardInternal(showBadge = true)
+                }
+            }
+        }
+    }
+
+    /**
+     * Collaborator live sync: pulls remote Drive updates every 30 seconds while the board is open
+     * and merges them via `SlateCrdtMerger` without disrupting active drawing or viewport zoom/pan.
+     */
+    private fun startCollaborationPollLoop(slateId: String) {
+        collabPollJob?.cancel()
+        collabPollJob = viewModelScope.launch {
+            while (true) {
+                delay(30_000L)
+                val current = _boardState.value
+                if (current.slateId != slateId || !current.driveSync.isSignedIn) continue
+
+                // Wait until finger/stylus lifts so we never disturb an active stroke
+                while (_boardState.value.isActivelyDrawing) {
+                    delay(250L)
+                }
+
+                val snapState = _boardState.value
+                if (snapState.slateId != slateId) continue
+
+                val inMemoryDoc = SlateDocument(
+                    id = slateId,
+                    title = snapState.title.trim().ifEmpty { "Untitled Slate" },
+                    updatedAt = System.currentTimeMillis(),
+                    strokes = snapState.strokes,
+                    texts = snapState.texts.filter { it.text.isNotBlank() || it.id == snapState.editingTextId },
+                    images = snapState.images,
+                    version = openDocVersion,
+                    titleUpdatedAt = openDocTitleUpdatedAt,
+                    deletedItemIds = HashMap(sessionDeletedItemIds)
+                )
+
+                val merged = syncEngine.pollAndMergeOpenBoard(
+                    slateId = slateId,
+                    currentInMemoryDoc = inMemoryDoc,
+                    hasUnsavedInMemoryEdits = isDirty,
+                    isDarkCanvas = _homeState.value.darkMode
+                )
+
+                if (merged != null && !_boardState.value.isActivelyDrawing) {
+                    openDocVersion = merged.version
+                    openDocTitleUpdatedAt = merged.titleUpdatedAt
+                    sessionDeletedItemIds.clear()
+                    sessionDeletedItemIds.putAll(merged.deletedItemIds)
+                    isDirty = false
+
+                    _boardState.update { live ->
+                        if (live.slateId != slateId) {
+                            live
+                        } else {
+                            // Keep any empty box currently being typed by user
+                            val activeTypingBox = live.editingTextId?.let { editId ->
+                                live.texts.find { it.id == editId && merged.texts.none { m -> m.id == editId } }
+                            }
+                            val combinedTexts = if (activeTypingBox != null) {
+                                merged.texts + activeTypingBox
+                            } else {
+                                merged.texts
+                            }
+                            live.copy(
+                                title = merged.title,
+                                strokes = merged.strokes,
+                                texts = combinedTexts,
+                                images = merged.images
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -268,6 +514,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun stopBoardSessionAndSave() {
         autoSaveJob?.cancel()
         autoSaveJob = null
+        collabPollJob?.cancel()
+        collabPollJob = null
         val current = _boardState.value
         if (current.slateId.isEmpty()) return
         viewModelScope.launch {
@@ -287,18 +535,29 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun saveCurrentBoardInternal(showBadge: Boolean) {
         val s = _boardState.value
         if (s.slateId.isEmpty()) return
-        // Prune empty text boxes before saving
         val cleanedTexts = s.texts.filter { it.text.isNotBlank() || it.id == s.editingTextId }
+        val now = System.currentTimeMillis()
         val doc = SlateDocument(
             id = s.slateId,
             title = s.title.trim().ifEmpty { "Untitled Slate" },
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = now,
             strokes = s.strokes,
             texts = cleanedTexts,
-            images = s.images
+            images = s.images,
+            version = openDocVersion,
+            titleUpdatedAt = openDocTitleUpdatedAt,
+            deletedItemIds = HashMap(sessionDeletedItemIds)
         )
-        repository.saveSlate(doc, isDarkCanvas = _homeState.value.darkMode)
+        val saved = repository.saveSlate(doc, isDarkCanvas = _homeState.value.darkMode)
+        openDocVersion = saved.version
+        openDocTitleUpdatedAt = saved.titleUpdatedAt
+        sessionDeletedItemIds.clear()
+        sessionDeletedItemIds.putAll(saved.deletedItemIds)
         isDirty = false
+
+        // Trigger Google Drive sync after autosave / save (queues via WorkManager if offline)
+        syncEngine.onLocalSlateSaved(saved.id)
+
         if (showBadge) {
             triggerSavedIndicator()
         }
@@ -317,12 +576,22 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         toastJob?.cancel()
         _boardState.update { it.copy(toastMessage = msg) }
         toastJob = viewModelScope.launch {
-            delay(2200L)
+            delay(2500L)
             _boardState.update { it.copy(toastMessage = null) }
         }
     }
 
+    fun showHomeToast(msg: String) {
+        homeToastJob?.cancel()
+        _homeState.update { it.copy(toastMessage = msg) }
+        homeToastJob = viewModelScope.launch {
+            delay(2600L)
+            _homeState.update { it.copy(toastMessage = null) }
+        }
+    }
+
     fun updateBoardTitle(newTitle: String) {
+        openDocTitleUpdatedAt = System.currentTimeMillis()
         _boardState.update { it.copy(title = newTitle) }
         isDirty = true
     }
@@ -330,6 +599,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun commitTitleEdit() {
         val current = _boardState.value
         val clean = current.title.trim().ifEmpty { "Untitled Slate" }
+        openDocTitleUpdatedAt = System.currentTimeMillis()
         _boardState.update { it.copy(title = clean) }
         triggerImmediateSave(showBadge = true)
     }
@@ -339,7 +609,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun onToolTapped(tool: ToolType) {
         _boardState.update { s ->
             if (s.activeTool == tool) {
-                // Tapping active tool toggles its Liquid Glass popover
                 val targetPopover = when (tool) {
                     ToolType.PEN -> ActivePopover.PEN
                     ToolType.ERASER -> ActivePopover.ERASER
@@ -369,7 +638,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPopoversAndSelections() {
         _boardState.update { s ->
-            // Clean up blank unedited text boxes
             val filteredTexts = s.texts.filter { it.text.isNotBlank() }
             s.copy(
                 texts = filteredTexts,
@@ -419,6 +687,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTextSettings(color: Long? = null, fontSize: Float? = null) {
+        val now = System.currentTimeMillis()
         _boardState.update { s ->
             val nextColor = color ?: s.textColor
             val nextSize = (fontSize ?: s.textSize).coerceIn(14f, 64f)
@@ -426,7 +695,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             val updatedTexts = if (targetId != null) {
                 isDirty = true
                 s.texts.map { t ->
-                    if (t.id == targetId) t.copy(colorArgb = nextColor, fontSize = nextSize) else t
+                    if (t.id == targetId) {
+                        t.copy(colorArgb = nextColor, fontSize = nextSize, updatedAt = now)
+                    } else t
                 }
             } else {
                 s.texts
@@ -522,14 +793,34 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun undo() {
         if (undoStack.isEmpty()) return
         val current = _boardState.value
+        val now = System.currentTimeMillis()
         redoStack.addLast(BoardSnapshot(current.strokes, current.texts, current.images))
         val prev = undoStack.removeLast()
+
+        // Track tombstones for items removed by undo and refresh timestamps for restored items
+        val prevStrokeIds = prev.strokes.asSequence().map { it.id }.toHashSet()
+        val prevTextIds = prev.texts.asSequence().map { it.id }.toHashSet()
+        val prevImgIds = prev.images.asSequence().map { it.id }.toHashSet()
+        current.strokes.forEach { if (it.id !in prevStrokeIds) sessionDeletedItemIds[it.id] = now }
+        current.texts.forEach { if (it.id !in prevTextIds) sessionDeletedItemIds[it.id] = now }
+        current.images.forEach { if (it.id !in prevImgIds) sessionDeletedItemIds[it.id] = now }
+
+        val restoredStrokes = prev.strokes.map { s ->
+            if (sessionDeletedItemIds.remove(s.id) != null) s.copy(updatedAt = now) else s
+        }
+        val restoredTexts = prev.texts.map { t ->
+            if (sessionDeletedItemIds.remove(t.id) != null) t.copy(updatedAt = now) else t
+        }
+        val restoredImages = prev.images.map { img ->
+            if (sessionDeletedItemIds.remove(img.id) != null) img.copy(updatedAt = now) else img
+        }
+
         isDirty = true
         _boardState.update {
             it.copy(
-                strokes = prev.strokes,
-                texts = prev.texts,
-                images = prev.images,
+                strokes = restoredStrokes,
+                texts = restoredTexts,
+                images = restoredImages,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 selectedImageId = null,
@@ -541,14 +832,33 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun redo() {
         if (redoStack.isEmpty()) return
         val current = _boardState.value
+        val now = System.currentTimeMillis()
         undoStack.addLast(BoardSnapshot(current.strokes, current.texts, current.images))
         val next = redoStack.removeLast()
+
+        val nextStrokeIds = next.strokes.asSequence().map { it.id }.toHashSet()
+        val nextTextIds = next.texts.asSequence().map { it.id }.toHashSet()
+        val nextImgIds = next.images.asSequence().map { it.id }.toHashSet()
+        current.strokes.forEach { if (it.id !in nextStrokeIds) sessionDeletedItemIds[it.id] = now }
+        current.texts.forEach { if (it.id !in nextTextIds) sessionDeletedItemIds[it.id] = now }
+        current.images.forEach { if (it.id !in nextImgIds) sessionDeletedItemIds[it.id] = now }
+
+        val restoredStrokes = next.strokes.map { s ->
+            if (sessionDeletedItemIds.remove(s.id) != null) s.copy(updatedAt = now) else s
+        }
+        val restoredTexts = next.texts.map { t ->
+            if (sessionDeletedItemIds.remove(t.id) != null) t.copy(updatedAt = now) else t
+        }
+        val restoredImages = next.images.map { img ->
+            if (sessionDeletedItemIds.remove(img.id) != null) img.copy(updatedAt = now) else img
+        }
+
         isDirty = true
         _boardState.update {
             it.copy(
-                strokes = next.strokes,
-                texts = next.texts,
-                images = next.images,
+                strokes = restoredStrokes,
+                texts = restoredTexts,
+                images = restoredImages,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 selectedImageId = null,
@@ -587,6 +897,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun commitStroke(points: List<StrokePoint>) {
         if (points.isEmpty()) return
         val s = _boardState.value
+        val now = System.currentTimeMillis()
         val stroke = when (s.activeTool) {
             ToolType.PEN -> StrokeItem(
                 id = UUID.randomUUID().toString(),
@@ -594,7 +905,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 colorArgb = s.penColor,
                 size = s.penSize,
                 opacity = s.penOpacity,
-                points = points
+                points = points,
+                updatedAt = now
             )
             ToolType.HIGHLIGHTER -> StrokeItem(
                 id = UUID.randomUUID().toString(),
@@ -602,7 +914,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 colorArgb = s.highlighterColor,
                 size = s.highlighterSize,
                 opacity = s.highlighterOpacity,
-                points = points
+                points = points,
+                updatedAt = now
             )
             ToolType.ERASER -> {
                 if (s.eraserMode == EraserMode.AREA) {
@@ -613,7 +926,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         colorArgb = 0x00000000L,
                         size = s.eraserSize,
                         opacity = 1f,
-                        points = points
+                        points = points,
+                        updatedAt = now
                     )
                 } else {
                     return
@@ -634,27 +948,30 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Erases whole strokes touched by the brush when Eraser is in LINE mode.
+     * Erases whole strokes touched by the brush when Eraser is in LINE mode and records CRDT tombstones.
      */
     fun eraseLineAt(worldX: Float, worldY: Float) {
         val s = _boardState.value
         if (s.strokes.isEmpty()) return
         val radius = s.eraserSize * 0.5f
-        val hitAny = s.strokes.any { stroke ->
+        val hitStrokes = s.strokes.filter { stroke ->
             StrokeRenderer.hitTestStroke(stroke, worldX, worldY, radius)
         }
-        if (!hitAny) return
+        if (hitStrokes.isEmpty()) return
 
         if (!lineEraseSnapshotCaptured) {
             pushUndoSnapshot()
             lineEraseSnapshotCaptured = true
         }
+        val now = System.currentTimeMillis()
+        val hitIds = hitStrokes.map { it.id }.toHashSet()
+        for (id in hitIds) {
+            sessionDeletedItemIds[id] = now
+        }
         isDirty = true
         _boardState.update { state ->
             state.copy(
-                strokes = state.strokes.filterNot { stroke ->
-                    StrokeRenderer.hitTestStroke(stroke, worldX, worldY, radius)
-                },
+                strokes = state.strokes.filterNot { it.id in hitIds },
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = false
             )
@@ -665,7 +982,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addOrSelectTextBoxAt(worldX: Float, worldY: Float) {
         val s = _boardState.value
-        // Check if tapping an existing text box first
         val hitExisting = s.texts.lastOrNull {
             it.approximateBounds().inflate(12f).contains(Offset(worldX, worldY))
         }
@@ -685,6 +1001,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
         pushUndoSnapshot()
         isDirty = true
+        val now = System.currentTimeMillis()
         val newBox = TextBoxItem(
             id = UUID.randomUUID().toString(),
             text = "",
@@ -692,7 +1009,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             y = worldY - s.textSize * 0.6f,
             fontSize = s.textSize,
             scale = 1f,
-            colorArgb = s.textColor
+            colorArgb = s.textColor,
+            updatedAt = now
         )
         _boardState.update { state ->
             state.copy(
@@ -719,15 +1037,19 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTextContent(id: String, newText: String) {
+        val now = System.currentTimeMillis()
         isDirty = true
         _boardState.update { state ->
             state.copy(
-                texts = state.texts.map { if (it.id == id) it.copy(text = newText) else it }
+                texts = state.texts.map {
+                    if (it.id == id) it.copy(text = newText, updatedAt = now) else it
+                }
             )
         }
     }
 
     fun transformTextBox(id: String, panDeltaWorld: Offset, scaleChange: Float) {
+        val now = System.currentTimeMillis()
         isDirty = true
         _boardState.update { state ->
             state.copy(
@@ -736,7 +1058,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         t.copy(
                             x = t.x + panDeltaWorld.x,
                             y = t.y + panDeltaWorld.y,
-                            scale = (t.scale * scaleChange).coerceIn(0.4f, 5.0f)
+                            scale = (t.scale * scaleChange).coerceIn(0.4f, 5.0f),
+                            updatedAt = now
                         )
                     } else t
                 }
@@ -746,6 +1069,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteTextBox(id: String) {
         pushUndoSnapshot()
+        sessionDeletedItemIds[id] = System.currentTimeMillis()
         isDirty = true
         _boardState.update { state ->
             state.copy(
@@ -779,6 +1103,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val ratio = min(targetMaxWorld / max(1, rawW), targetMaxWorld / max(1, rawH))
         val w = max(80f, rawW * ratio)
         val h = max(80f, rawH * ratio)
+        val now = System.currentTimeMillis()
 
         val item = PlacedImageItem(
             id = UUID.randomUUID().toString(),
@@ -788,7 +1113,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             width = w,
             height = h,
             scale = 1f,
-            rotation = 0f
+            rotation = 0f,
+            updatedAt = now
         )
         _boardState.update { state ->
             state.copy(
@@ -822,6 +1148,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         scaleFactor: Float = 1f,
         rotationDeltaDeg: Float = 0f
     ) {
+        val now = System.currentTimeMillis()
         isDirty = true
         _boardState.update { state ->
             state.copy(
@@ -831,7 +1158,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                             x = img.x + panDeltaWorld.x,
                             y = img.y + panDeltaWorld.y,
                             scale = (img.scale * scaleFactor).coerceIn(0.2f, 6.0f),
-                            rotation = (img.rotation + rotationDeltaDeg) % 360f
+                            rotation = (img.rotation + rotationDeltaDeg) % 360f,
+                            updatedAt = now
                         )
                     } else img
                 }
@@ -841,6 +1169,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deletePlacedImage(id: String) {
         pushUndoSnapshot()
+        sessionDeletedItemIds[id] = System.currentTimeMillis()
         isDirty = true
         _boardState.update { state ->
             state.copy(
