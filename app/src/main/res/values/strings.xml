@@ -43,24 +43,17 @@
     <string name="favourite_saved">Saved to favourite slot</string>
     <string name="delete_item">Remove</string>
 
-    <!-- Google Drive Sync & Collaboration -->
+    <!-- Google Drive Sync (Settings) -->
     <string name="sync_with_drive">Sync with Google Drive</string>
-    <string name="sync_with_drive_short">Sync Drive</string>
     <string name="sync_now">Sync now</string>
     <string name="sign_out">Sign out</string>
-    <string name="sync_status_synced">Synced</string>
+    <string name="sync_status_active">Active</string>
+    <string name="sync_status_off">Off</string>
     <string name="sync_status_syncing">Syncing</string>
     <string name="sync_status_offline">Offline</string>
     <string name="sync_status_error">Error</string>
-    <string name="drive_file_scope_toggle">Use drive.file instead so slates appear in my Drive</string>
-    <string name="drive_file_scope_subtitle_on">Stores in \"Slate\" folder &amp; supports sharing</string>
-    <string name="drive_file_scope_subtitle_off">Hidden appDataFolder (private)</string>
-    <string name="share_slate_title">Share slate</string>
-    <string name="share_slate_subtitle">Invite collaborator by email (live 30s merge)</string>
-    <string name="collaborator_email_hint">Collaborator email…</string>
-    <string name="share_invite_button">Invite</string>
-    <string name="share_requires_drive_file">Sharing requires Google Drive with \"drive.file\" enabled so collaborators can access the shared file.</string>
-    <string name="enable_drive_sharing">Enable Drive &amp; Share</string>
+    <string name="sync_not_logged_in">Not logged in • Tap to connect</string>
+    <string name="sync_logged_in_as">Logged in • %1$s</string>
     <string name="pull_to_sync">Pull to sync</string>
     <string name="release_to_sync">Release to sync</string>
 </resources>

@@ -6,20 +6,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import androidx.credentials.ClearCredentialStateRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -33,10 +27,17 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Manages Google Sign-In (Jetpack Credential Manager) and Google Drive OAuth2 scope authorization
- * (Google Identity Services `AuthorizationClient`) without pulling in heavy Google API client SDKs.
+ * Manages Google Drive OAuth2 authorization (`drive.file` scope) via Google Identity Services
+ * `AuthorizationClient` with zero heavy client SDK dependencies.
+ *
+ * Uses single-step GIS `AuthorizationClient` directly so account selection + Drive `drive.file`
+ * consent happen in one unified Google sheet without two-popup races or CredentialManager
+ * `[28444]` cancellations.
  */
-class DriveAuthManager(context: Context) {
+class DriveAuthManager(
+    context: Context,
+    private val metaStore: SyncMetadataStore
+) {
 
     private val appContext = context.applicationContext
     private val tokenMutex = Mutex()
@@ -45,21 +46,17 @@ class DriveAuthManager(context: Context) {
     private var cachedToken: String? = null
 
     @Volatile
-    private var cachedTokenScopeDriveFile: Boolean? = null
+    private var cachedTokenExpiresAtMs: Long = 0L
 
     @Volatile
-    private var cachedTokenExpiresAtMs: Long = 0L
+    var pendingResolutionIntent: PendingIntent? = null
+        private set
 
     companion object {
         private const val TAG = "DriveAuthManager"
-        const val SCOPE_DRIVE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
         const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
         private const val SCOPE_EMAIL = "https://www.googleapis.com/auth/userinfo.email"
         private const val SCOPE_PROFILE = "https://www.googleapis.com/auth/userinfo.profile"
-
-        // Public Web OAuth 2.0 Client ID provisioned for this project (fallback if resource missing in CI)
-        private const val FALLBACK_WEB_CLIENT_ID =
-            "87091440161-bhe41g9jdgdlavl8eu71keg67gq6cuo7.apps.googleusercontent.com"
 
         private const val TOKEN_CACHE_TTL_MS = 50L * 60L * 1000L // 50 minutes
     }
@@ -68,7 +65,8 @@ class DriveAuthManager(context: Context) {
         data class Authorized(
             val email: String,
             val displayName: String?,
-            val accessToken: String
+            val accessToken: String,
+            val expiresAtMs: Long
         ) : AuthStepResult
 
         data class NeedsConsentResolution(
@@ -81,104 +79,35 @@ class DriveAuthManager(context: Context) {
         data class Failed(val message: String) : AuthStepResult
     }
 
-    private fun resolveWebClientId(): String {
-        val resId = appContext.resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            appContext.packageName
-        )
-        if (resId != 0) {
-            val fromRes = appContext.getString(resId).trim()
-            if (fromRes.isNotEmpty()) return fromRes
-        }
-        return FALLBACK_WEB_CLIENT_ID
-    }
-
-    private fun buildScopes(useDriveFileScope: Boolean): List<Scope> {
-        val driveScope = if (useDriveFileScope) SCOPE_DRIVE_FILE else SCOPE_DRIVE_APPDATA
-        return listOf(
-            Scope(driveScope),
-            Scope(SCOPE_EMAIL),
-            Scope(SCOPE_PROFILE)
-        )
-    }
+    private fun requiredScopes(): List<Scope> = listOf(
+        Scope(SCOPE_DRIVE_FILE),
+        Scope(SCOPE_EMAIL),
+        Scope(SCOPE_PROFILE)
+    )
 
     /**
-     * Step 1: Runs interactive Google Sign-In via Credential Manager (if not yet signed in) to select
-     * the account & capture email, then requests the Drive scope via GIS `AuthorizationClient`.
+     * Initiates interactive Google account selection + `drive.file` authorization via GIS.
      */
     suspend fun beginInteractiveSignInAndAuthorize(
         activity: Activity,
-        useDriveFileScope: Boolean,
         existingEmail: String? = null,
         existingDisplayName: String? = null
     ): AuthStepResult {
-        var resolvedEmail = existingEmail
-        var resolvedName = existingDisplayName
-
-        if (resolvedEmail.isNullOrBlank()) {
-            val credentialManager = CredentialManager.create(activity)
-            val signInOption = GetSignInWithGoogleOption.Builder(resolveWebClientId()).build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(signInOption)
-                .build()
-
-            try {
-                val result = credentialManager.getCredential(activity, request)
-                val cred = result.credential
-                if (cred is CustomCredential &&
-                    cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-                ) {
-                    val googleId = GoogleIdTokenCredential.createFrom(cred.data)
-                    resolvedEmail = googleId.id
-                    resolvedName = googleId.displayName
-                }
-            } catch (cancelEx: GetCredentialCancellationException) {
-                Log.w(TAG, "Google Sign-In cancelled or certificate check failed", cancelEx)
-                return AuthStepResult.Cancelled("Sign-in cancelled")
-            } catch (credEx: GetCredentialException) {
-                // Fall back cleanly to GIS AuthorizationClient's built-in account selector + consent
-                Log.w(TAG, "CredentialManager fallback to GIS AuthorizationClient: ${credEx.message}")
-            } catch (t: Throwable) {
-                Log.w(TAG, "CredentialManager unexpected error, falling back to GIS", t)
-            }
-        }
-
-        return requestDriveScopeInternal(
-            context = activity,
-            useDriveFileScope = useDriveFileScope,
-            accountEmail = resolvedEmail,
-            displayName = resolvedName
-        )
-    }
-
-    /**
-     * Requests Drive scope (`drive.appdata` or `drive.file`) for a known or newly selected account.
-     */
-    suspend fun requestDriveScopeInternal(
-        context: Context,
-        useDriveFileScope: Boolean,
-        accountEmail: String?,
-        displayName: String?
-    ): AuthStepResult {
+        val validExistingEmail = existingEmail?.takeIf { it.contains("@") }
         return try {
-            val reqBuilder = AuthorizationRequest.builder()
-                .setRequestedScopes(buildScopes(useDriveFileScope))
-            if (!accountEmail.isNullOrBlank()) {
-                reqBuilder.setAccount(Account(accountEmail, "com.google"))
-            }
-
-            val authResult = Identity.getAuthorizationClient(context)
-                .authorize(reqBuilder.build())
-                .awaitTask()
+            val authResult = authorizeWithOptionalAccountFallback(
+                context = activity,
+                accountEmail = validExistingEmail
+            )
 
             if (authResult.hasResolution()) {
                 val pi = authResult.pendingIntent
                 if (pi != null) {
+                    pendingResolutionIntent = pi
                     return AuthStepResult.NeedsConsentResolution(
                         pendingIntent = pi,
-                        pendingEmail = accountEmail,
-                        pendingDisplayName = displayName
+                        pendingEmail = validExistingEmail,
+                        pendingDisplayName = existingDisplayName
                     )
                 }
             }
@@ -188,16 +117,25 @@ class DriveAuthManager(context: Context) {
                 return AuthStepResult.Failed("Unable to acquire Google Drive access token")
             }
 
-            cacheAccessToken(token, useDriveFileScope)
-            val (finalEmail, finalName) = ensureAccountProfile(token, accountEmail, displayName)
+            pendingResolutionIntent = null
+            val expiresAt = cacheAccessToken(token)
+            val (finalEmail, finalName) = ensureAccountProfile(
+                accessToken = token,
+                knownEmail = validExistingEmail,
+                knownName = existingDisplayName
+            )
             AuthStepResult.Authorized(
                 email = finalEmail,
                 displayName = finalName,
-                accessToken = token
+                accessToken = token,
+                expiresAtMs = expiresAt
             )
         } catch (apiEx: ApiException) {
+            if (apiEx.statusCode == CommonStatusCodes.CANCELED) {
+                return AuthStepResult.Cancelled("Sign-in cancelled")
+            }
             Log.w(TAG, "AuthorizationClient error: ${apiEx.statusCode}", apiEx)
-            AuthStepResult.Failed("Google Drive authorization failed (${apiEx.statusCode})")
+            AuthStepResult.Failed("Google Drive sign-in failed (${apiEx.statusCode})")
         } catch (t: Throwable) {
             Log.w(TAG, "Authorization error", t)
             AuthStepResult.Failed(t.localizedMessage ?: "Google Drive authorization failed")
@@ -205,32 +143,59 @@ class DriveAuthManager(context: Context) {
     }
 
     /**
-     * Step 2: Completes authorization after the user approves the GIS consent PendingIntent sheet.
+     * Completes authorization after the user approves the GIS consent PendingIntent sheet.
      */
     suspend fun handleConsentIntentResult(
+        resultCode: Int,
         data: Intent?,
-        useDriveFileScope: Boolean,
         pendingEmail: String?,
         pendingDisplayName: String?
     ): AuthStepResult {
         if (data == null) {
-            return AuthStepResult.Cancelled("Google Drive permission was not granted")
+            if (resultCode == Activity.RESULT_CANCELED) {
+                return AuthStepResult.Cancelled("Sign-in cancelled")
+            }
+            return AuthStepResult.Failed("Google Drive permission was not granted")
         }
         return try {
             val authResult = Identity.getAuthorizationClient(appContext)
                 .getAuthorizationResultFromIntent(data)
+
+            if (authResult.hasResolution()) {
+                val nextPi = authResult.pendingIntent
+                if (nextPi != null) {
+                    pendingResolutionIntent = nextPi
+                    return AuthStepResult.NeedsConsentResolution(
+                        pendingIntent = nextPi,
+                        pendingEmail = pendingEmail,
+                        pendingDisplayName = pendingDisplayName
+                    )
+                }
+            }
+
             val token = authResult.accessToken
             if (token.isNullOrBlank()) {
                 return AuthStepResult.Cancelled("Google Drive permission cancelled")
             }
-            cacheAccessToken(token, useDriveFileScope)
-            val (finalEmail, finalName) = ensureAccountProfile(token, pendingEmail, pendingDisplayName)
+
+            pendingResolutionIntent = null
+            val expiresAt = cacheAccessToken(token)
+            val validKnownEmail = pendingEmail?.takeIf { it.contains("@") }
+            val (finalEmail, finalName) = ensureAccountProfile(
+                accessToken = token,
+                knownEmail = validKnownEmail,
+                knownName = pendingDisplayName
+            )
             AuthStepResult.Authorized(
                 email = finalEmail,
                 displayName = finalName,
-                accessToken = token
+                accessToken = token,
+                expiresAtMs = expiresAt
             )
         } catch (apiEx: ApiException) {
+            if (apiEx.statusCode == CommonStatusCodes.CANCELED) {
+                return AuthStepResult.Cancelled("Sign-in cancelled")
+            }
             AuthStepResult.Failed("Drive permission failed (${apiEx.statusCode})")
         } catch (t: Throwable) {
             AuthStepResult.Failed(t.localizedMessage ?: "Drive permission failed")
@@ -238,21 +203,23 @@ class DriveAuthManager(context: Context) {
     }
 
     /**
-     * Silently obtains or refreshes an OAuth2 Bearer access token for background sync, autosave,
-     * 30s collaboration polling, WorkManager, and HTTP 401 token refresh.
+     * Silently obtains or refreshes an OAuth2 Bearer access token for immediate uploads,
+     * autosave, connectivity restoration, WorkManager, and HTTP 401 token refresh.
      */
     suspend fun getValidAccessToken(
-        useDriveFileScope: Boolean,
         signedInEmail: String?,
         forceRefresh: Boolean = false,
         staleTokenToClear: String? = null
     ): String? = tokenMutex.withLock {
         if (signedInEmail.isNullOrBlank()) return@withLock null
 
+        val persisted = metaStore.readState()
+
         if (forceRefresh || !staleTokenToClear.isNullOrBlank()) {
-            val toInvalidate = staleTokenToClear ?: cachedToken
+            val toInvalidate = staleTokenToClear ?: cachedToken ?: persisted.cachedAccessToken
             cachedToken = null
             cachedTokenExpiresAtMs = 0L
+            metaStore.cacheToken(null, 0L)
             if (!toInvalidate.isNullOrBlank()) {
                 withContext(Dispatchers.IO) {
                     try {
@@ -264,31 +231,44 @@ class DriveAuthManager(context: Context) {
         }
 
         val now = System.currentTimeMillis()
-        val existing = cachedToken
-        if (!forceRefresh &&
-            !existing.isNullOrBlank() &&
-            cachedTokenScopeDriveFile == useDriveFileScope &&
-            now < cachedTokenExpiresAtMs
-        ) {
-            return@withLock existing
+
+        // 1. Check in-memory cached token
+        val memToken = cachedToken
+        if (!forceRefresh && !memToken.isNullOrBlank() && now < cachedTokenExpiresAtMs) {
+            return@withLock memToken
         }
 
+        // 2. Check persisted token in SyncMetadataStore (survives app restarts & WorkManager runs)
+        val diskToken = persisted.cachedAccessToken
+        if (!forceRefresh && !diskToken.isNullOrBlank() && now < persisted.cachedTokenExpiresAtMs) {
+            cachedToken = diskToken
+            cachedTokenExpiresAtMs = persisted.cachedTokenExpiresAtMs
+            return@withLock diskToken
+        }
+
+        // 3. Silently request fresh token from Google Identity Services AuthorizationClient
         return@withLock try {
-            val req = AuthorizationRequest.builder()
-                .setRequestedScopes(buildScopes(useDriveFileScope))
-                .setAccount(Account(signedInEmail, "com.google"))
-                .build()
+            val validEmail = signedInEmail.takeIf { it.contains("@") }
+                ?: persisted.lastSyncedAccountEmail?.takeIf { it.contains("@") }
 
-            val result = Identity.getAuthorizationClient(appContext)
-                .authorize(req)
-                .awaitTask()
+            val result = authorizeWithOptionalAccountFallback(
+                context = appContext,
+                accountEmail = validEmail
+            )
 
-            if (result.hasResolution() || result.accessToken.isNullOrBlank()) {
+            if (result.hasResolution()) {
+                pendingResolutionIntent = result.pendingIntent
                 null
             } else {
-                val fresh = result.accessToken!!
-                cacheAccessToken(fresh, useDriveFileScope)
-                fresh
+                val fresh = result.accessToken
+                if (fresh.isNullOrBlank()) {
+                    null
+                } else {
+                    pendingResolutionIntent = null
+                    val expiresAt = cacheAccessToken(fresh)
+                    metaStore.cacheToken(fresh, expiresAt)
+                    fresh
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Silent token acquisition failed: ${t.message}")
@@ -298,10 +278,12 @@ class DriveAuthManager(context: Context) {
 
     suspend fun signOut() {
         tokenMutex.withLock {
-            val prev = cachedToken
+            val persisted = metaStore.readState()
+            val prev = cachedToken ?: persisted.cachedAccessToken
             cachedToken = null
-            cachedTokenScopeDriveFile = null
             cachedTokenExpiresAtMs = 0L
+            pendingResolutionIntent = null
+            metaStore.cacheToken(null, 0L)
             if (!prev.isNullOrBlank()) {
                 withContext(Dispatchers.IO) {
                     try {
@@ -312,25 +294,89 @@ class DriveAuthManager(context: Context) {
             }
         }
         try {
-            CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest())
+            @Suppress("DEPRECATION")
+            Identity.getSignInClient(appContext).signOut()
         } catch (_: Throwable) {
         }
     }
 
-    private fun cacheAccessToken(token: String, useDriveFileScope: Boolean) {
-        cachedToken = token
-        cachedTokenScopeDriveFile = useDriveFileScope
-        cachedTokenExpiresAtMs = System.currentTimeMillis() + TOKEN_CACHE_TTL_MS
+    private suspend fun authorizeWithOptionalAccountFallback(
+        context: Context,
+        accountEmail: String?
+    ): AuthorizationResult {
+        val scopes = requiredScopes()
+        if (!accountEmail.isNullOrBlank() && accountEmail.contains("@")) {
+            try {
+                val withAccount = AuthorizationRequest.builder()
+                    .setRequestedScopes(scopes)
+                    .setAccount(Account(accountEmail, "com.google"))
+                    .build()
+                return Identity.getAuthorizationClient(context)
+                    .authorize(withAccount)
+                    .awaitTask()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Authorize with explicit account failed, retrying account-agnostic: ${t.message}")
+            }
+        }
+        val withoutAccount = AuthorizationRequest.builder()
+            .setRequestedScopes(scopes)
+            .build()
+        return Identity.getAuthorizationClient(context)
+            .authorize(withoutAccount)
+            .awaitTask()
     }
 
+    private fun cacheAccessToken(token: String): Long {
+        val expiresAt = System.currentTimeMillis() + TOKEN_CACHE_TTL_MS
+        cachedToken = token
+        cachedTokenExpiresAtMs = expiresAt
+        return expiresAt
+    }
+
+    /**
+     * Resolves the signed-in Google account email and display name:
+     * 1. Queries Google Drive `about` endpoint (`drive.file` natively permits `about?fields=user`)
+     * 2. Falls back to OAuth2 `/oauth2/v3/userinfo`
+     */
     private suspend fun ensureAccountProfile(
         accessToken: String,
         knownEmail: String?,
         knownName: String?
     ): Pair<String, String?> = withContext(Dispatchers.IO) {
-        if (!knownEmail.isNullOrBlank()) {
+        if (!knownEmail.isNullOrBlank() && knownEmail.contains("@")) {
             return@withContext knownEmail to knownName
         }
+
+        // Primary: Drive v3 about endpoint (directly uses drive.file scope)
+        try {
+            val driveAboutConn = (URL(
+                "https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)"
+            ).openConnection() as HttpsURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                if (driveAboutConn.responseCode == HttpURLConnection.HTTP_OK) {
+                    val body = driveAboutConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val userObj = JSONObject(body).optJSONObject("user")
+                    if (userObj != null) {
+                        val email = userObj.optString("emailAddress", "").trim()
+                        val name = userObj.optString("displayName", "").trim().ifBlank { knownName }
+                        if (email.contains("@")) {
+                            return@withContext email to name
+                        }
+                    }
+                }
+            } finally {
+                driveAboutConn.disconnect()
+            }
+        } catch (_: Throwable) {
+        }
+
+        // Fallback: OAuth2 v3 userinfo endpoint
         try {
             val conn = (URL("https://www.googleapis.com/oauth2/v3/userinfo").openConnection()
                 as HttpsURLConnection).apply {
@@ -343,16 +389,19 @@ class DriveAuthManager(context: Context) {
                 if (conn.responseCode == HttpURLConnection.HTTP_OK) {
                     val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val json = JSONObject(body)
-                    val email = json.optString("email", "").ifBlank { "Google Account" }
-                    val name = json.optString("name", "").ifBlank { null }
-                    return@withContext email to name
+                    val email = json.optString("email", "").trim()
+                    val name = json.optString("name", "").trim().ifBlank { knownName }
+                    if (email.contains("@")) {
+                        return@withContext email to name
+                    }
                 }
             } finally {
                 conn.disconnect()
             }
         } catch (_: Throwable) {
         }
-        "Google Account" to knownName
+
+        (knownEmail?.takeIf { it.isNotBlank() } ?: "Google Account") to knownName
     }
 }
 

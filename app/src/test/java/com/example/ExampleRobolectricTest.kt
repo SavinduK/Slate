@@ -194,15 +194,46 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `sync metadata store persists tombstones and offline trash queue`() = runTest {
+    fun `sync metadata store persists dirty queue tombstones and resets remote ids on account switch`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = SyncMetadataStore(context)
+        store.bindAuthorizedAccount(
+            email = "first@example.com",
+            displayName = "First User",
+            accessToken = "tok_1",
+            tokenExpiresAtMs = System.currentTimeMillis() + 60_000L
+        )
+        store.updateState {
+            it.copy(
+                slateFolderId = "folder_1",
+                records = mapOf(
+                    "slate_abc" to SyncMetadataStore.SlateSyncRecord(
+                        slateId = "slate_abc",
+                        driveFileId = "drive_file_1",
+                        dirtyOffline = false
+                    )
+                )
+            )
+        }
         store.markSlateDirty("slate_abc")
         store.recordLocalSlateDeletion("slate_deleted_1", deletedAtMs = 99_000L)
 
         val reloadedStore = SyncMetadataStore(context)
         val state = reloadedStore.readState()
-        assertTrue(state.appDataSpace.records["slate_abc"]?.dirtyOffline == true)
-        assertEquals(99_000L, state.appDataSpace.deletedSlates["slate_deleted_1"])
+        assertEquals("first@example.com", state.signedInEmail)
+        assertTrue(state.records["slate_abc"]?.dirtyOffline == true)
+        assertEquals(99_000L, state.deletedSlates["slate_deleted_1"])
+
+        // Switching to a second Google account clears previous account's remote IDs so local slates upload fresh
+        reloadedStore.bindAuthorizedAccount(
+            email = "second@example.com",
+            displayName = "Second User",
+            accessToken = "tok_2",
+            tokenExpiresAtMs = System.currentTimeMillis() + 60_000L
+        )
+        val switched = reloadedStore.readState()
+        assertEquals("second@example.com", switched.signedInEmail)
+        assertEquals(null, switched.slateFolderId)
+        assertTrue(switched.records.isEmpty())
     }
 }

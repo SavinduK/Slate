@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * WorkManager background sync worker with `NetworkType.CONNECTED` constraint and exponential backoff.
- * Automatically flushes queued offline changes as soon as network connectivity returns.
+ * Automatically flushes newly created or edited slates as soon as internet connectivity is available.
  */
 class DriveSyncWorker(
     appContext: Context,
@@ -29,7 +29,7 @@ class DriveSyncWorker(
             return Result.success()
         }
 
-        val ok = engine.syncAll(emitToastOnError = false)
+        val ok = engine.syncAll(emitToastOnError = false, bypassConnectivityPrecheck = true)
         return if (ok) {
             Result.success()
         } else if (runAttemptCount < 5) {
@@ -59,10 +59,11 @@ class DriveSyncWorker(
                     )
                     .build()
 
+                // KEEP prevents cancelling an already-running upload worker when multiple slates are saved
                 WorkManager.getInstance(context.applicationContext)
                     .enqueueUniqueWork(
                         UNIQUE_ONE_TIME_SYNC,
-                        ExistingWorkPolicy.REPLACE,
+                        ExistingWorkPolicy.KEEP,
                         request
                     )
             } catch (_: Throwable) {

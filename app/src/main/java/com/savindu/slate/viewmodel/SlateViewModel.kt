@@ -52,7 +52,6 @@ data class HomeUiState(
     val darkMode: Boolean = false,
     val handDrawEnabled: Boolean = false,
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
-    val isSharingCollaborator: Boolean = false,
     val toastMessage: String? = null
 )
 
@@ -102,9 +101,8 @@ data class BoardUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
 
-    // Drive Sync & Collaboration state
+    // Drive Sync state
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
-    val isSharingCollaborator: Boolean = false,
 
     // Feedback indicators
     val showSavedBadge: Boolean = false,
@@ -132,7 +130,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private var lineEraseSnapshotCaptured = false
     private var isDirty = false
     private var autoSaveJob: Job? = null
-    private var collabPollJob: Job? = null
+    private var debouncedSaveJob: Job? = null
     private var savedBadgeJob: Job? = null
     private var toastJob: Job? = null
     private var homeToastJob: Job? = null
@@ -218,15 +216,14 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Google Drive Sign-In, Scope Toggle, Sync Now & Collaboration ---
+    // --- Google Drive Sign-In & Manual Sync (drive.file) ---
 
     fun startDriveSignIn(
         activity: Activity,
-        forceDriveFileScope: Boolean? = null,
         onLaunchConsent: (PendingIntent) -> Unit
     ) {
         viewModelScope.launch {
-            val outcome = syncEngine.startSignInOrScopeAuth(activity, forceDriveFileScope)
+            val outcome = syncEngine.startSignInOrScopeAuth(activity)
             if (outcome is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet) {
                 onLaunchConsent(outcome.pendingIntent)
             }
@@ -234,24 +231,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleDriveConsentResult(
+        resultCode: Int,
         data: Intent?,
         onLaunchConsent: (PendingIntent) -> Unit
     ) {
         viewModelScope.launch {
-            val outcome = syncEngine.completeConsentIntent(data)
-            if (outcome is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet) {
-                onLaunchConsent(outcome.pendingIntent)
-            }
-        }
-    }
-
-    fun toggleDriveFileScope(
-        activity: Activity?,
-        enabled: Boolean,
-        onLaunchConsent: (PendingIntent) -> Unit
-    ) {
-        viewModelScope.launch {
-            val outcome = syncEngine.setUseDriveFileScope(activity, enabled)
+            val outcome = syncEngine.completeConsentIntent(resultCode, data)
             if (outcome is DriveSyncEngine.InteractiveAuthOutcome.LaunchConsentSheet) {
                 onLaunchConsent(outcome.pendingIntent)
             }
@@ -262,20 +247,25 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val drive = _homeState.value.driveSync
         if (!drive.isSignedIn) {
             if (activity != null) {
-                startDriveSignIn(activity, null, onLaunchConsent)
+                startDriveSignIn(activity, onLaunchConsent)
             }
             return
         }
         viewModelScope.launch {
-            // Check if silent token still valid; if re-consent needed and activity present, prompt cleanly
+            // Check if silent token still valid; if re-consent is required and activity present, prompt cleanly
             val token = syncEngine.authManager.getValidAccessToken(
-                useDriveFileScope = drive.useDriveFileScope,
                 signedInEmail = drive.signedInEmail
             )
-            if (token == null && activity != null && syncEngine.isNetworkConnected()) {
-                startDriveSignIn(activity, drive.useDriveFileScope, onLaunchConsent)
+            val pendingResolution = syncEngine.authManager.pendingResolutionIntent
+            if (token == null && pendingResolution != null) {
+                onLaunchConsent(pendingResolution)
+            } else if (token == null && activity != null && syncEngine.isNetworkConnected()) {
+                startDriveSignIn(activity, onLaunchConsent)
             } else {
-                syncEngine.requestBackgroundSync(emitToastOnError = true)
+                syncEngine.requestBackgroundSync(
+                    emitToastOnError = true,
+                    bypassConnectivityPrecheck = true
+                )
             }
         }
     }
@@ -283,30 +273,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun signOutDrive() {
         viewModelScope.launch {
             syncEngine.signOut()
-        }
-    }
-
-    fun shareSlateWithCollaborator(
-        slateId: String,
-        collaboratorEmail: String,
-        onSuccess: () -> Unit = {}
-    ) {
-        if (_boardState.value.isSharingCollaborator || _homeState.value.isSharingCollaborator) return
-        viewModelScope.launch {
-            _boardState.update { it.copy(isSharingCollaborator = true) }
-            _homeState.update { it.copy(isSharingCollaborator = true) }
-            try {
-                if (_boardState.value.slateId == slateId && isDirty) {
-                    saveCurrentBoardInternal(showBadge = false)
-                }
-                val result = syncEngine.shareSlateWithCollaborator(slateId, collaboratorEmail)
-                if (result.isSuccess) {
-                    onSuccess()
-                }
-            } finally {
-                _boardState.update { it.copy(isSharingCollaborator = false) }
-                _homeState.update { it.copy(isSharingCollaborator = false) }
-            }
         }
     }
 
@@ -357,6 +323,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createAndOpenSlate(onCreated: (String) -> Unit) {
         viewModelScope.launch {
+            debouncedSaveJob?.cancel()
             if (_boardState.value.slateId.isNotEmpty() && isDirty) {
                 saveCurrentBoardInternal(showBadge = false)
             }
@@ -386,11 +353,15 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun openBoard(slateId: String) {
         if (_boardState.value.slateId == slateId) {
             startAutoSaveLoop()
-            startCollaborationPollLoop(slateId)
             return
         }
         viewModelScope.launch {
+            debouncedSaveJob?.cancel()
+            val existedBefore = repository.getSlateBinaryFile(slateId).exists()
             val doc = repository.loadSlate(slateId) ?: repository.createNewSlate("Untitled Slate")
+            if (!existedBefore) {
+                syncEngine.onLocalSlateSaved(doc.id)
+            }
             undoStack.clear()
             redoStack.clear()
             sessionDeletedItemIds.clear()
@@ -423,7 +394,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             startAutoSaveLoop()
-            startCollaborationPollLoop(doc.id)
         }
     }
 
@@ -431,7 +401,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
             while (true) {
-                delay(60_000L) // Autosave every 1 minute while editing -> triggers Drive sync
+                delay(60_000L) // Safety periodic autosave fallback while editing
                 if (_boardState.value.slateId.isNotEmpty() && isDirty) {
                     saveCurrentBoardInternal(showBadge = true)
                 }
@@ -440,73 +410,20 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Collaborator live sync: pulls remote Drive updates every 30 seconds while the board is open
-     * and merges them via `SlateCrdtMerger` without disrupting active drawing or viewport zoom/pan.
+     * Debounced autosave (2.5s after last board edit) so strokes, notes, and images drawn on newly
+     * created or open slates are persisted to disk and synced to Google Drive promptly without
+     * blocking active drawing.
      */
-    private fun startCollaborationPollLoop(slateId: String) {
-        collabPollJob?.cancel()
-        collabPollJob = viewModelScope.launch {
-            while (true) {
-                delay(30_000L)
-                val current = _boardState.value
-                if (current.slateId != slateId || !current.driveSync.isSignedIn) continue
-
-                // Wait until finger/stylus lifts so we never disturb an active stroke
-                while (_boardState.value.isActivelyDrawing) {
-                    delay(250L)
-                }
-
-                val snapState = _boardState.value
-                if (snapState.slateId != slateId) continue
-
-                val inMemoryDoc = SlateDocument(
-                    id = slateId,
-                    title = snapState.title.trim().ifEmpty { "Untitled Slate" },
-                    updatedAt = System.currentTimeMillis(),
-                    strokes = snapState.strokes,
-                    texts = snapState.texts.filter { it.text.isNotBlank() || it.id == snapState.editingTextId },
-                    images = snapState.images,
-                    version = openDocVersion,
-                    titleUpdatedAt = openDocTitleUpdatedAt,
-                    deletedItemIds = HashMap(sessionDeletedItemIds)
-                )
-
-                val merged = syncEngine.pollAndMergeOpenBoard(
-                    slateId = slateId,
-                    currentInMemoryDoc = inMemoryDoc,
-                    hasUnsavedInMemoryEdits = isDirty,
-                    isDarkCanvas = _homeState.value.darkMode
-                )
-
-                if (merged != null && !_boardState.value.isActivelyDrawing) {
-                    openDocVersion = merged.version
-                    openDocTitleUpdatedAt = merged.titleUpdatedAt
-                    sessionDeletedItemIds.clear()
-                    sessionDeletedItemIds.putAll(merged.deletedItemIds)
-                    isDirty = false
-
-                    _boardState.update { live ->
-                        if (live.slateId != slateId) {
-                            live
-                        } else {
-                            // Keep any empty box currently being typed by user
-                            val activeTypingBox = live.editingTextId?.let { editId ->
-                                live.texts.find { it.id == editId && merged.texts.none { m -> m.id == editId } }
-                            }
-                            val combinedTexts = if (activeTypingBox != null) {
-                                merged.texts + activeTypingBox
-                            } else {
-                                merged.texts
-                            }
-                            live.copy(
-                                title = merged.title,
-                                strokes = merged.strokes,
-                                texts = combinedTexts,
-                                images = merged.images
-                            )
-                        }
-                    }
-                }
+    private fun scheduleDebouncedSave() {
+        debouncedSaveJob?.cancel()
+        debouncedSaveJob = viewModelScope.launch {
+            delay(2_500L)
+            while (_boardState.value.isActivelyDrawing) {
+                delay(300L)
+            }
+            if (_boardState.value.slateId.isNotEmpty() && isDirty) {
+                saveCurrentBoardInternal(showBadge = false)
+                refreshSlates()
             }
         }
     }
@@ -514,20 +431,29 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun stopBoardSessionAndSave() {
         autoSaveJob?.cancel()
         autoSaveJob = null
-        collabPollJob?.cancel()
-        collabPollJob = null
+        debouncedSaveJob?.cancel()
+        debouncedSaveJob = null
         val current = _boardState.value
         if (current.slateId.isEmpty()) return
         viewModelScope.launch {
-            saveCurrentBoardInternal(showBadge = true)
+            if (isDirty) {
+                saveCurrentBoardInternal(showBadge = true)
+            } else {
+                // Ensure newly created untouched slates also sync if not yet uploaded
+                syncEngine.onLocalSlateSaved(current.slateId)
+            }
             refreshSlates()
         }
     }
 
     fun triggerImmediateSave(showBadge: Boolean = true) {
         if (_boardState.value.slateId.isEmpty()) return
+        debouncedSaveJob?.cancel()
+        debouncedSaveJob = null
         viewModelScope.launch {
-            saveCurrentBoardInternal(showBadge = showBadge)
+            if (isDirty) {
+                saveCurrentBoardInternal(showBadge = showBadge)
+            }
             refreshSlates()
         }
     }
@@ -594,6 +520,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         openDocTitleUpdatedAt = System.currentTimeMillis()
         _boardState.update { it.copy(title = newTitle) }
         isDirty = true
+        scheduleDebouncedSave()
     }
 
     fun commitTitleEdit() {
@@ -601,6 +528,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val clean = current.title.trim().ifEmpty { "Untitled Slate" }
         openDocTitleUpdatedAt = System.currentTimeMillis()
         _boardState.update { it.copy(title = clean) }
+        isDirty = true
         triggerImmediateSave(showBadge = true)
     }
 
@@ -707,6 +635,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 textSize = nextSize,
                 texts = updatedTexts
             )
+        }
+        if (isDirty) {
+            scheduleDebouncedSave()
         }
     }
 
@@ -827,6 +758,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 editingTextId = null
             )
         }
+        scheduleDebouncedSave()
     }
 
     fun redo() {
@@ -865,6 +797,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 editingTextId = null
             )
         }
+        scheduleDebouncedSave()
     }
 
     // --- Drawing & Canvas Gestures ---
@@ -945,6 +878,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 canRedo = false
             )
         }
+        scheduleDebouncedSave()
     }
 
     /**
@@ -976,6 +910,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 canRedo = false
             )
         }
+        scheduleDebouncedSave()
     }
 
     // --- Text Boxes ---
@@ -1046,6 +981,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+        scheduleDebouncedSave()
     }
 
     fun transformTextBox(id: String, panDeltaWorld: Offset, scaleChange: Float) {
@@ -1065,6 +1001,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+        scheduleDebouncedSave()
     }
 
     fun deleteTextBox(id: String) {
@@ -1078,6 +1015,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 editingTextId = if (state.editingTextId == id) null else state.editingTextId
             )
         }
+        scheduleDebouncedSave()
     }
 
     // --- Placed Images ---
@@ -1125,6 +1063,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 activePopover = ActivePopover.NONE
             )
         }
+        scheduleDebouncedSave()
     }
 
     fun selectPlacedImage(id: String?) {
@@ -1165,6 +1104,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+        scheduleDebouncedSave()
     }
 
     fun deletePlacedImage(id: String) {
@@ -1177,6 +1117,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedImageId = if (state.selectedImageId == id) null else state.selectedImageId
             )
         }
+        scheduleDebouncedSave()
     }
 
     // --- Export & Share ---

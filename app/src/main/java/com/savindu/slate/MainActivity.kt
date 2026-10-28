@@ -79,19 +79,19 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val boardState by viewModel.boardState.collectAsStateWithLifecycle()
 
-    // Google Identity Services OAuth consent launcher for HomeScreen Drive sign-in & scope switching
+    // Google Identity Services OAuth consent launcher for Settings Drive sign-in
     var launchHomeConsentRef by remember { mutableStateOf<(PendingIntent) -> Unit>({}) }
     val homeConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        viewModel.handleDriveConsentResult(result.data) { nextPi ->
+        viewModel.handleDriveConsentResult(result.resultCode, result.data) { nextPi ->
             launchHomeConsentRef(nextPi)
         }
     }
     launchHomeConsentRef = { pendingIntent ->
         try {
             homeConsentLauncher.launch(
-                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                IntentSenderRequest.Builder(pendingIntent).build()
             )
         } catch (_: Throwable) {
         }
@@ -135,12 +135,11 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                 },
                 onToggleDarkMode = viewModel::toggleDarkMode,
                 onToggleHandDraw = viewModel::toggleHandDraw,
-                onSignInDrive = { forceDriveFile ->
+                onSignInDrive = {
                     val act = context.findHostActivity()
                     if (act != null) {
                         viewModel.startDriveSignIn(
                             activity = act,
-                            forceDriveFileScope = forceDriveFile,
                             onLaunchConsent = launchHomeConsentRef
                         )
                     }
@@ -151,21 +150,7 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                         onLaunchConsent = launchHomeConsentRef
                     )
                 },
-                onSignOutDrive = viewModel::signOutDrive,
-                onToggleDriveFileScope = { enabled ->
-                    viewModel.toggleDriveFileScope(
-                        activity = context.findHostActivity(),
-                        enabled = enabled,
-                        onLaunchConsent = launchHomeConsentRef
-                    )
-                },
-                onShareSlateCollaborator = { slateId, email, onDone ->
-                    viewModel.shareSlateWithCollaborator(
-                        slateId = slateId,
-                        collaboratorEmail = email,
-                        onSuccess = onDone
-                    )
-                }
+                onSignOutDrive = viewModel::signOutDrive
             )
         }
 

@@ -107,9 +107,7 @@ import com.savindu.slate.ui.components.DriveSettingsGlassSection
 import com.savindu.slate.ui.components.GlassCapsule
 import com.savindu.slate.ui.components.GlassCircleButton
 import com.savindu.slate.ui.components.GlassPillButton
-import com.savindu.slate.ui.components.HomeTopBarDriveControl
 import com.savindu.slate.ui.components.ProvideLiquidGlassBackdrop
-import com.savindu.slate.ui.components.ShareSlateGlassModal
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.liquidGlass
@@ -133,11 +131,9 @@ fun HomeScreen(
     onDeleteSlate: (String) -> Unit,
     onToggleDarkMode: () -> Unit,
     onToggleHandDraw: () -> Unit,
-    onSignInDrive: (forceDriveFileScope: Boolean?) -> Unit,
+    onSignInDrive: () -> Unit,
     onSyncNow: () -> Unit,
-    onSignOutDrive: () -> Unit,
-    onToggleDriveFileScope: (Boolean) -> Unit,
-    onShareSlateCollaborator: (slateId: String, email: String, onDone: () -> Unit) -> Unit
+    onSignOutDrive: () -> Unit
 ) {
     val palette = LocalSlatePalette.current
     val density = LocalDensity.current
@@ -146,7 +142,6 @@ fun HomeScreen(
     var showSettingsDropdown by remember { mutableStateOf(false) }
     var contextMenuSlate by remember { mutableStateOf<SlateSummary?>(null) }
     var renameDialogSlate by remember { mutableStateOf<SlateSummary?>(null) }
-    var shareModalSlate by remember { mutableStateOf<SlateSummary?>(null) }
 
     // Trigger Drive & local slate reconciliation whenever HomeScreen enters/returns to foreground
     LaunchedEffect(Unit) {
@@ -251,10 +246,9 @@ fun HomeScreen(
                 }
             }
 
-            // 2. Foreground Content (Header with Drive Sync Control, Pull-to-Refresh 2-Column Glass Grid, Floating "New" Pill)
+            // 2. Foreground Content (Header with Settings Button, Pull-to-Refresh 2-Column Glass Grid, Floating "New" Pill)
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val columns = if (maxWidth >= 840.dp) 3 else 2
-                val compactDriveLabel = maxWidth < 355.dp
                 val headerFontSize = if (maxWidth < 410.dp) 36.sp else 44.sp
 
                 Column(
@@ -262,7 +256,7 @@ fun HomeScreen(
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
                 ) {
-                    // Header: Large light-weight "Slates" title + Top-Right Drive Sync Pill/Status + Settings Button
+                    // Header: Large light-weight "Slates" title + Top-Right Settings Button
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -283,27 +277,15 @@ fun HomeScreen(
 
                         Spacer(modifier = Modifier.width(8.dp))
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            HomeTopBarDriveControl(
-                                driveState = uiState.driveSync,
-                                compactLabel = compactDriveLabel,
-                                onSignInClick = { onSignInDrive(null) },
-                                onSyncNowClick = onSyncNow
-                            )
-
-                            GlassCircleButton(
-                                icon = SlateIconType.SETTINGS,
-                                contentDescription = stringResource(R.string.action_settings),
-                                onClick = { showSettingsDropdown = !showSettingsDropdown },
-                                size = 48.dp,
-                                iconSize = 24.dp,
-                                active = showSettingsDropdown,
-                                testTagName = "home_settings_button"
-                            )
-                        }
+                        GlassCircleButton(
+                            icon = SlateIconType.SETTINGS,
+                            contentDescription = stringResource(R.string.action_settings),
+                            onClick = { showSettingsDropdown = !showSettingsDropdown },
+                            size = 48.dp,
+                            iconSize = 24.dp,
+                            active = showSettingsDropdown,
+                            testTagName = "home_settings_button"
+                        )
                     }
 
                     // Pull-to-Refresh Container wrapping Empty State & Grid
@@ -539,10 +521,9 @@ fun HomeScreen(
                     ) {
                         DriveSettingsGlassSection(
                             driveState = uiState.driveSync,
-                            onSignInClick = { onSignInDrive(null) },
+                            onSignInClick = onSignInDrive,
                             onSyncNowClick = onSyncNow,
-                            onSignOutClick = onSignOutDrive,
-                            onToggleDriveFileScope = onToggleDriveFileScope
+                            onSignOutClick = onSignOutDrive
                         )
 
                         Box(
@@ -633,17 +614,6 @@ fun HomeScreen(
                             )
 
                             GlassContextActionPill(
-                                icon = SlateIconType.USER_PLUS,
-                                label = stringResource(R.string.share_slate_title),
-                                tint = palette.textPrimary,
-                                testTag = "context_share_slate_button",
-                                onClick = {
-                                    contextMenuSlate = null
-                                    shareModalSlate = targetSlate
-                                }
-                            )
-
-                            GlassContextActionPill(
                                 icon = SlateIconType.EDIT,
                                 label = stringResource(R.string.rename_slate),
                                 tint = palette.textPrimary,
@@ -667,35 +637,6 @@ fun HomeScreen(
                             )
                         }
                     }
-                }
-            }
-
-            // 4b. Share Slate Collaborator Liquid Glass Modal
-            AnimatedVisibility(
-                visible = shareModalSlate != null,
-                enter = fadeIn() + scaleIn(initialScale = 0.92f),
-                exit = fadeOut() + scaleOut(targetScale = 0.92f)
-            ) {
-                val targetSlate = shareModalSlate
-                if (targetSlate != null) {
-                    ShareSlateGlassModal(
-                        slateTitle = targetSlate.title,
-                        driveState = uiState.driveSync,
-                        isSharingCollaborator = uiState.isSharingCollaborator,
-                        onDismiss = { shareModalSlate = null },
-                        onEnableDriveFileForSharing = {
-                            if (!uiState.driveSync.isSignedIn) {
-                                onSignInDrive(true)
-                            } else {
-                                onToggleDriveFileScope(true)
-                            }
-                        },
-                        onInviteCollaborator = { email ->
-                            onShareSlateCollaborator(targetSlate.id, email) {
-                                shareModalSlate = null
-                            }
-                        }
-                    )
                 }
             }
 

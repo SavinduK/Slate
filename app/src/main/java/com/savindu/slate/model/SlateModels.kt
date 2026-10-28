@@ -25,12 +25,13 @@ enum class SyncStatus {
 data class DriveSyncUiState(
     val signedInEmail: String? = null,
     val displayName: String? = null,
-    val useDriveFileScope: Boolean = false,
     val status: SyncStatus = SyncStatus.SIGNED_OUT,
     val lastSyncedAt: Long = 0L,
     val errorMessage: String? = null
 ) {
     val isSignedIn: Boolean get() = !signedInEmail.isNullOrBlank()
+    val isSyncActive: Boolean
+        get() = isSignedIn && (status == SyncStatus.SYNCED || status == SyncStatus.SYNCING)
 }
 
 @Immutable
