@@ -13,6 +13,10 @@ enum class EraserMode {
     AREA, LINE
 }
 
+enum class SelectionMode {
+    FREEFORM, RECTANGLE
+}
+
 enum class SyncStatus {
     SIGNED_OUT,
     SYNCED,
@@ -89,6 +93,19 @@ data class TextBoxItem(
         return Rect(x, y, x + w, y + h)
     }
 }
+
+@Immutable
+data class TextWorldLayout(
+    val text: String,
+    val x: Float,
+    val y: Float,
+    val fontSize: Float,
+    val scale: Float,
+    val boxBoundsWorld: Rect,
+    val padLeftWorld: Float,
+    val padTopWorld: Float,
+    val charBoundsWorld: List<Rect>
+)
 
 @Immutable
 data class PlacedImageItem(

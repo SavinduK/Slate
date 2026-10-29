@@ -46,6 +46,7 @@ enum class SlateIconType {
     SYNC_ARROWS,
     LOGOUT,
     SELECT,
+    SELECT_RECT,
     STAR,
     STAR_FILLED,
     SLIDERS
@@ -101,6 +102,7 @@ fun SlateVectorIcon(
             SlateIconType.SYNC_ARROWS -> drawSyncArrows(w, h, tint, stroke)
             SlateIconType.LOGOUT -> drawLogout(w, h, tint, stroke)
             SlateIconType.SELECT -> drawSelectLasso(w, h, tint, stroke, sw)
+            SlateIconType.SELECT_RECT -> drawSelectRect(w, h, tint, stroke, sw)
             SlateIconType.STAR -> drawStar(w, h, tint, stroke, filled = false)
             SlateIconType.STAR_FILLED -> drawStar(w, h, tint, stroke, filled = true)
             SlateIconType.SLIDERS -> drawSliders(w, h, tint, stroke, sw)
@@ -561,6 +563,32 @@ private fun DrawScope.drawLogout(w: Float, h: Float, tint: Color, stroke: Stroke
 }
 
 private fun DrawScope.drawSelectLasso(w: Float, h: Float, tint: Color, stroke: Stroke, sw: Float) {
+    // Organic freeform lasso loop with knot & tail at bottom-left
+    val loop = Path().apply {
+        moveTo(w * 0.30f, h * 0.68f)
+        quadraticTo(w * 0.14f, h * 0.56f, w * 0.18f, h * 0.38f)
+        quadraticTo(w * 0.23f, h * 0.17f, w * 0.52f, h * 0.18f)
+        quadraticTo(w * 0.84f, h * 0.19f, w * 0.84f, h * 0.46f)
+        quadraticTo(w * 0.84f, h * 0.72f, w * 0.50f, h * 0.70f)
+        quadraticTo(w * 0.38f, h * 0.69f, w * 0.30f, h * 0.68f)
+    }
+    drawPath(loop, tint, style = stroke)
+
+    // Small lasso knot ring + tail
+    drawCircle(
+        color = tint,
+        radius = w * 0.065f,
+        center = Offset(w * 0.31f, h * 0.69f),
+        style = Stroke(width = sw)
+    )
+    val tail = Path().apply {
+        moveTo(w * 0.27f, h * 0.74f)
+        quadraticTo(w * 0.20f, h * 0.83f, w * 0.34f, h * 0.86f)
+    }
+    drawPath(tail, tint, style = stroke)
+}
+
+private fun DrawScope.drawSelectRect(w: Float, h: Float, tint: Color, stroke: Stroke, sw: Float) {
     // Dashed selection marquee corners + crisp pointer cursor arrow at bottom-right
     val l = w * 0.16f
     val t = h * 0.16f

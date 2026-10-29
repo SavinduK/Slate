@@ -358,4 +358,76 @@ class ExampleRobolectricTest {
         assertTrue(loaded.favourites[4].matches(customPresets[4]))
         assertTrue(loaded.handDrawEnabled)
     }
+
+    @Test
+    fun `select tool supports toggling between freeform lasso and rectangle marquee modes`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+
+        // Select tool activates cleanly and defaults to FREEFORM
+        vm.onToolTapped(ToolType.SELECT)
+        assertEquals(ToolType.SELECT, vm.boardState.value.activeTool)
+        assertEquals(com.savindu.slate.model.SelectionMode.FREEFORM, vm.boardState.value.selectionMode)
+
+        // Tapping mode toggle switches to RECTANGLE and back to FREEFORM
+        vm.setSelectionMode(com.savindu.slate.model.SelectionMode.RECTANGLE)
+        assertEquals(com.savindu.slate.model.SelectionMode.RECTANGLE, vm.boardState.value.selectionMode)
+
+        // Tapping active Select button also toggles mode cleanly
+        vm.onToolTapped(ToolType.SELECT)
+        assertEquals(com.savindu.slate.model.SelectionMode.FREEFORM, vm.boardState.value.selectionMode)
+
+        // Verify Rectangle mode selects with just 2 corner points (start -> end) vs Freeform mode
+        val leftNote = TextBoxItem("n_left", "Alpha", 40f, 50f, 22f, 1f, 0xFF181C24L)
+        val rightNote = TextBoxItem("n_right", "Beta", 320f, 50f, 22f, 1f, 0xFF181C24L)
+
+        val rectSelection = com.savindu.slate.ui.canvas.CanvasSelectionHelper.partitionSelectionByLasso(
+            rawLassoPoints = listOf(
+                androidx.compose.ui.geometry.Offset(30f, 40f),
+                androidx.compose.ui.geometry.Offset(180f, 120f)
+            ),
+            strokes = emptyList(),
+            texts = listOf(leftNote, rightNote),
+            images = emptyList(),
+            selectionMode = com.savindu.slate.model.SelectionMode.RECTANGLE
+        )
+        assertTrue(rectSelection.hasSelection)
+        assertEquals(setOf("n_left"), rectSelection.selectedTextIds)
+
+        // Verify measured TextWorldLayout splits high-DPI rendered multi-word text accurately
+        val measuredText = "Design System"
+        val charRects = measuredText.indices.map { idx ->
+            val left = 100f + 28f + idx * 30f
+            androidx.compose.ui.geometry.Rect(left, 118f, left + 28f, 174f)
+        }
+        val measuredLayout = com.savindu.slate.model.TextWorldLayout(
+            text = measuredText,
+            x = 100f,
+            y = 100f,
+            fontSize = 22f,
+            scale = 1f,
+            boxBoundsWorld = androidx.compose.ui.geometry.Rect(100f, 100f, 540f, 192f),
+            padLeftWorld = 28f,
+            padTopWorld = 18f,
+            charBoundsWorld = charRects
+        )
+        val highDpiNote = TextBoxItem("n_dpi", measuredText, 100f, 100f, 22f, 1f, 0xFF181C24L)
+        // Rectangle around "System" (indices 7..12 => x ~ 338..518)
+        val dpiSplit = com.savindu.slate.ui.canvas.CanvasSelectionHelper.partitionSelectionByLasso(
+            rawLassoPoints = listOf(
+                androidx.compose.ui.geometry.Offset(330f, 95f),
+                androidx.compose.ui.geometry.Offset(535f, 195f)
+            ),
+            strokes = emptyList(),
+            texts = listOf(highDpiNote),
+            images = emptyList(),
+            selectionMode = com.savindu.slate.model.SelectionMode.RECTANGLE,
+            textLayouts = mapOf("n_dpi" to measuredLayout)
+        )
+        assertTrue(dpiSplit.hasSelection)
+        val detachedWord = dpiSplit.updatedTexts.single { it.id in dpiSplit.selectedTextIds }
+        val keptWord = dpiSplit.updatedTexts.single { it.id !in dpiSplit.selectedTextIds }
+        assertEquals("System", detachedWord.text)
+        assertEquals("Design", keptWord.text)
+    }
 }

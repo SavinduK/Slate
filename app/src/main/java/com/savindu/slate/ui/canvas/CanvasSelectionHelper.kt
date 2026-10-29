@@ -3,9 +3,11 @@ package com.savindu.slate.ui.canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import com.savindu.slate.model.PlacedImageItem
+import com.savindu.slate.model.SelectionMode
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.TextBoxItem
+import com.savindu.slate.model.TextWorldLayout
 import com.savindu.slate.model.ToolType
 import java.util.UUID
 import kotlin.math.hypot
@@ -13,15 +15,9 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pure geometry and canvas-item splitting/hit-testing helpers for the Select (Lasso) tool.
- *
- * Supports:
- * 1. Freeform lasso polygon hit-testing (even-odd ray casting + segment intersection).
- * 2. Splitting multi-word or continuous ink strokes cleanly at lasso boundaries so circling
- *    part of handwritten text moves ONLY the circled ink segments.
- * 3. Splitting typed [TextBoxItem] notes into selected vs unselected word/character parts when
- *    a lasso encloses only part of a text box, so users can detach and move individual words or
- *    phrases anywhere on the canvas.
+ * Pure geometry and canvas-item splitting/hit-testing helpers for the Select tool
+ * supporting both [SelectionMode.FREEFORM] (freeform lasso) and [SelectionMode.RECTANGLE]
+ * (rectangular marquee), plus exact rendered [TextWorldLayout] character coordinates.
  */
 object CanvasSelectionHelper {
 
@@ -42,10 +38,15 @@ object CanvasSelectionHelper {
     }
 
     /**
-     * Even-odd ray-casting point-in-polygon test for a closed lasso loop.
+     * Even-odd ray-casting point-in-polygon test with bounding-box fast rejection.
      */
-    fun isPointInPolygon(pt: Offset, polygon: List<Offset>): Boolean {
+    fun isPointInPolygon(
+        pt: Offset,
+        polygon: List<Offset>,
+        precomputedBounds: Rect? = null
+    ): Boolean {
         if (polygon.size < 3) return false
+        if (precomputedBounds != null && !precomputedBounds.contains(pt)) return false
         var inside = false
         var j = polygon.size - 1
         for (i in polygon.indices) {
@@ -72,46 +73,89 @@ object CanvasSelectionHelper {
             if (p.x > maxX) maxX = p.x
             if (p.y > maxY) maxY = p.y
         }
+        if (!minX.isFinite() || !minY.isFinite() || !maxX.isFinite() || !maxY.isFinite()) {
+            return Rect.Zero
+        }
         return Rect(minX, minY, maxX, maxY)
     }
 
+    fun resolveTextBoxBounds(
+        item: TextBoxItem,
+        textLayouts: Map<String, TextWorldLayout>
+    ): Rect {
+        val measured = textLayouts[item.id]
+        if (measured != null &&
+            measured.text == item.text &&
+            kotlin.math.abs(measured.fontSize - item.fontSize) < 0.05f &&
+            kotlin.math.abs(measured.scale - item.scale) < 0.02f
+        ) {
+            val dx = item.x - measured.x
+            val dy = item.y - measured.y
+            return measured.boxBoundsWorld.translate(dx, dy)
+        }
+        return item.approximateBounds()
+    }
+
     /**
-     * Evaluates a freeform lasso path (or converts a short linear drag into a selection rectangle)
-     * and partitions strokes, typed text parts, and placed images into selected vs unselected items.
+     * Evaluates a freeform lasso path or rectangle marquee and partitions strokes, typed text parts,
+     * and placed images into selected vs unselected items.
      */
     fun partitionSelectionByLasso(
         rawLassoPoints: List<Offset>,
         strokes: List<StrokeItem>,
         texts: List<TextBoxItem>,
         images: List<PlacedImageItem>,
+        selectionMode: SelectionMode = SelectionMode.FREEFORM,
+        textLayouts: Map<String, TextWorldLayout> = emptyMap(),
         nowMs: Long = System.currentTimeMillis()
     ): SelectionPartitionResult {
-        val polygon = normalizeLassoPolygon(rawLassoPoints)
-        if (polygon.size < 3) {
-            return SelectionPartitionResult(
-                updatedStrokes = strokes,
-                selectedStrokeIds = emptySet(),
-                updatedTexts = texts,
-                selectedTextIds = emptySet(),
-                selectedImageIds = emptySet(),
-                createdItemIds = emptySet(),
-                replacedItemIds = emptySet(),
-                selectionBoundsWorld = null
+        val emptyResult = SelectionPartitionResult(
+            updatedStrokes = strokes,
+            selectedStrokeIds = emptySet(),
+            updatedTexts = texts,
+            selectedTextIds = emptySet(),
+            selectedImageIds = emptySet(),
+            createdItemIds = emptySet(),
+            replacedItemIds = emptySet(),
+            selectionBoundsWorld = null
+        )
+        if (rawLassoPoints.size < 2) return emptyResult
+
+        val isRectMode = selectionMode == SelectionMode.RECTANGLE
+        val selectionRect: Rect
+        val polygon: List<Offset>
+
+        if (isRectMode) {
+            val first = rawLassoPoints.first()
+            val last = rawLassoPoints.last()
+            selectionRect = Rect(
+                left = min(first.x, last.x),
+                top = min(first.y, last.y),
+                right = max(first.x, last.x),
+                bottom = max(first.y, last.y)
             )
+            if (selectionRect.width < 3f && selectionRect.height < 3f) {
+                return emptyResult
+            }
+            polygon = listOf(
+                Offset(selectionRect.left, selectionRect.top),
+                Offset(selectionRect.right, selectionRect.top),
+                Offset(selectionRect.right, selectionRect.bottom),
+                Offset(selectionRect.left, selectionRect.bottom)
+            )
+        } else {
+            polygon = normalizeFreeformPolygon(rawLassoPoints)
+            if (polygon.size < 3) return emptyResult
+            selectionRect = polygonBounds(polygon)
+            if (selectionRect.width < 3f && selectionRect.height < 3f) {
+                return emptyResult
+            }
         }
 
-        val lassoBounds = polygonBounds(polygon)
-        if (lassoBounds.width < 3f && lassoBounds.height < 3f) {
-            return SelectionPartitionResult(
-                updatedStrokes = strokes,
-                selectedStrokeIds = emptySet(),
-                updatedTexts = texts,
-                selectedTextIds = emptySet(),
-                selectedImageIds = emptySet(),
-                createdItemIds = emptySet(),
-                replacedItemIds = emptySet(),
-                selectionBoundsWorld = null
-            )
+        val testInside: (Offset) -> Boolean = if (isRectMode) {
+            { pt -> selectionRect.contains(pt) }
+        } else {
+            { pt -> isPointInPolygon(pt, polygon, selectionRect) }
         }
 
         val outStrokes = ArrayList<StrokeItem>(strokes.size + 4)
@@ -119,30 +163,29 @@ object CanvasSelectionHelper {
         val createdIds = LinkedHashSet<String>()
         val replacedIds = LinkedHashSet<String>()
 
-        // 1. Partition ink strokes (supports partial stroke splitting at lasso boundary!)
+        // 1. Partition ink strokes (supports partial stroke splitting at selection boundary)
         for (stroke in strokes) {
             if (stroke.tool == ToolType.ERASER || stroke.points.isEmpty()) {
                 outStrokes.add(stroke)
                 continue
             }
             val sb = stroke.bounds()
-            if (!sb.overlaps(lassoBounds)) {
+            if (!sb.overlaps(selectionRect)) {
                 outStrokes.add(stroke)
                 continue
             }
 
-            val densePoints = densifyStrokePoints(stroke.points, maxStep = 6f)
+            val densePoints = densifyStrokePoints(stroke.points, maxStep = 8f, maxTotalPoints = 480)
             val flags = BooleanArray(densePoints.size) { idx ->
                 val pt = densePoints[idx]
-                isPointInPolygon(Offset(pt.x, pt.y), polygon)
+                testInside(Offset(pt.x, pt.y))
             }
 
             val anyInside = flags.any { it }
             val allInside = flags.all { it }
 
             if (!anyInside) {
-                // Also check if a single-segment fast stroke crossed directly through the polygon
-                val midpointHit = checkMidpointCrossings(densePoints, polygon)
+                val midpointHit = checkMidpointCrossings(densePoints, testInside)
                 if (midpointHit) {
                     outStrokes.add(stroke)
                     selectedStrokeIds.add(stroke.id)
@@ -170,7 +213,7 @@ object CanvasSelectionHelper {
                         val subId = UUID.randomUUID().toString()
                         val subStroke = stroke.copy(
                             id = subId,
-                            points = subPoints.toList(),
+                            points = ArrayList(subPoints),
                             updatedAt = nowMs
                         )
                         outStrokes.add(subStroke)
@@ -184,7 +227,7 @@ object CanvasSelectionHelper {
             }
         }
 
-        // 2. Partition typed TextBoxItems (whole text box OR partial word/substring selection!)
+        // 2. Partition typed TextBoxItems (whole text box OR partial word/substring selection)
         val outTexts = ArrayList<TextBoxItem>(texts.size + 4)
         val selectedTextIds = LinkedHashSet<String>()
 
@@ -193,13 +236,25 @@ object CanvasSelectionHelper {
                 outTexts.add(textItem)
                 continue
             }
-            val tb = textItem.approximateBounds()
-            if (!tb.overlaps(lassoBounds)) {
+            val tb = resolveTextBoxBounds(textItem, textLayouts)
+            if (!tb.overlaps(selectionRect)) {
                 outTexts.add(textItem)
                 continue
             }
 
-            val splitResult = splitTextBoxByPolygon(textItem, polygon, nowMs)
+            val measured = textLayouts[textItem.id]?.takeIf {
+                it.text == textItem.text &&
+                    kotlin.math.abs(it.fontSize - textItem.fontSize) < 0.05f &&
+                    kotlin.math.abs(it.scale - textItem.scale) < 0.02f
+            }
+
+            val splitResult = splitTextBoxByRegion(
+                item = textItem,
+                boxBounds = tb,
+                measuredLayout = measured,
+                testInside = testInside,
+                nowMs = nowMs
+            )
             when (splitResult) {
                 is TextSplitOutcome.NoneSelected -> {
                     outTexts.add(textItem)
@@ -223,13 +278,12 @@ object CanvasSelectionHelper {
             }
         }
 
-        // 3. Select PlacedImageItems whose center or majority of corners fall inside the lasso
+        // 3. Select PlacedImageItems whose center or >= 2 corners fall inside the selection region
         val selectedImageIds = LinkedHashSet<String>()
         for (img in images) {
             val ib = img.bounds()
-            if (!ib.overlaps(lassoBounds)) continue
-            val center = ib.center
-            if (isPointInPolygon(center, polygon)) {
+            if (!ib.overlaps(selectionRect)) continue
+            if (testInside(ib.center) || (isRectMode && selectionRect.overlaps(ib))) {
                 selectedImageIds.add(img.id)
             }
         }
@@ -240,7 +294,8 @@ object CanvasSelectionHelper {
             texts = outTexts,
             selectedTextIds = selectedTextIds,
             images = images,
-            selectedImageIds = selectedImageIds
+            selectedImageIds = selectedImageIds,
+            textLayouts = textLayouts
         )
 
         return SelectionPartitionResult(
@@ -264,7 +319,8 @@ object CanvasSelectionHelper {
         texts: List<TextBoxItem>,
         selectedTextIds: Set<String>,
         images: List<PlacedImageItem>,
-        selectedImageIds: Set<String>
+        selectedImageIds: Set<String>,
+        textLayouts: Map<String, TextWorldLayout> = emptyMap()
     ): Rect? {
         var minX = Float.POSITIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
@@ -287,7 +343,7 @@ object CanvasSelectionHelper {
         if (selectedTextIds.isNotEmpty()) {
             for (t in texts) {
                 if (t.id in selectedTextIds && t.text.isNotBlank()) {
-                    val b = t.approximateBounds()
+                    val b = resolveTextBoxBounds(t, textLayouts)
                     minX = min(minX, b.left)
                     minY = min(minY, b.top)
                     maxX = max(maxX, b.right)
@@ -309,7 +365,10 @@ object CanvasSelectionHelper {
             }
         }
 
-        return if (any) Rect(minX - 6f, minY - 6f, maxX + 6f, maxY + 6f) else null
+        if (!any || !minX.isFinite() || !minY.isFinite() || !maxX.isFinite() || !maxY.isFinite()) {
+            return null
+        }
+        return Rect(minX - 6f, minY - 6f, maxX + 6f, maxY + 6f)
     }
 
     private sealed interface TextSplitOutcome {
@@ -325,25 +384,24 @@ object CanvasSelectionHelper {
         val text: String,
         val x: Float,
         val y: Float,
-        val centerX: Float,
-        val centerY: Float,
         val inside: Boolean
     )
 
     /**
-     * Breaks a [TextBoxItem] into line/word spans and checks each word's visual center against
-     * the lasso polygon.
-     * - If all words are inside -> selects the whole [TextBoxItem] intact.
-     * - If no words are inside -> leaves it untouched.
-     * - If a subset of words/characters are inside -> splits contiguous runs on each line into
-     *   independent [TextBoxItem] nodes at their exact world coordinates so the selected words
-     *   can be dragged away cleanly!
+     * Breaks a [TextBoxItem] into line/word/character spans using exact rendered [TextWorldLayout]
+     * glyph coordinates when available (falling back to geometric estimates in headless unit tests).
      */
-    private fun splitTextBoxByPolygon(
+    private fun splitTextBoxByRegion(
         item: TextBoxItem,
-        polygon: List<Offset>,
+        boxBounds: Rect,
+        measuredLayout: TextWorldLayout?,
+        testInside: (Offset) -> Boolean,
         nowMs: Long
     ): TextSplitOutcome {
+        if (measuredLayout != null && measuredLayout.charBoundsWorld.size == item.text.length) {
+            return splitMeasuredTextBox(item, boxBounds, measuredLayout, testInside, nowMs)
+        }
+
         val charW = item.fontSize * item.scale * 0.56f
         val lineH = item.fontSize * item.scale * 1.32f
         val padLeft = 10f
@@ -362,30 +420,26 @@ object CanvasSelectionHelper {
             val spansForLine = ArrayList<WordSpan>()
             val tokens = tokenRegex.findAll(line).toList()
 
-            // If a single long unbroken token is circled partially, fall back to character-level slicing
             if (tokens.size == 1 && line.trim().length >= 3) {
-                val trimmed = line
-                val charInside = BooleanArray(trimmed.length) { cIdx ->
+                val charInside = BooleanArray(line.length) { cIdx ->
                     val cx = item.x + padLeft + (cIdx + 0.5f) * charW
                     val cy = lineY + padTop + lineH * 0.45f
-                    isPointInPolygon(Offset(cx, cy), polygon)
+                    testInside(Offset(cx, cy))
                 }
                 val cAnyIn = charInside.any { it }
                 val cAnyOut = charInside.any { !it }
                 if (cAnyIn && cAnyOut) {
                     var start = 0
-                    while (start < trimmed.length) {
+                    while (start < line.length) {
                         val flag = charInside[start]
                         var end = start
-                        while (end + 1 < trimmed.length && charInside[end + 1] == flag) {
+                        while (end + 1 < line.length && charInside[end + 1] == flag) {
                             end++
                         }
-                        val sub = trimmed.substring(start, end + 1)
+                        val sub = line.substring(start, end + 1)
                         if (sub.isNotBlank()) {
                             val spanX = item.x + start * charW
-                            val cx = item.x + padLeft + ((start + end + 1) * 0.5f) * charW
-                            val cy = lineY + padTop + lineH * 0.45f
-                            spansForLine.add(WordSpan(sub, spanX, lineY, cx, cy, flag))
+                            spansForLine.add(WordSpan(sub, spanX, lineY, flag))
                             if (flag) anyInside = true else anyOutside = true
                         }
                         start = end + 1
@@ -405,18 +459,9 @@ object CanvasSelectionHelper {
                 val tokenX = item.x + startCol * charW
                 val cx = item.x + padLeft + (startCol + visibleLen * 0.5f) * charW
                 val cy = lineY + padTop + lineH * 0.45f
-                val inside = isPointInPolygon(Offset(cx, cy), polygon)
+                val inside = testInside(Offset(cx, cy))
                 if (inside) anyInside = true else anyOutside = true
-                spansForLine.add(
-                    WordSpan(
-                        text = rawToken,
-                        x = tokenX,
-                        y = lineY,
-                        centerX = cx,
-                        centerY = cy,
-                        inside = inside
-                    )
-                )
+                spansForLine.add(WordSpan(rawToken, tokenX, lineY, inside))
             }
             if (spansForLine.isNotEmpty()) {
                 lineSpans.add(spansForLine)
@@ -424,8 +469,7 @@ object CanvasSelectionHelper {
         }
 
         if (!anyInside) {
-            // Check if box center is inside polygon (e.g., tiny note)
-            return if (isPointInPolygon(item.approximateBounds().center, polygon)) {
+            return if (testInside(boxBounds.center)) {
                 TextSplitOutcome.WholeSelected
             } else {
                 TextSplitOutcome.NoneSelected
@@ -435,7 +479,116 @@ object CanvasSelectionHelper {
             return TextSplitOutcome.WholeSelected
         }
 
-        // Group contiguous spans with the same `inside` flag on each line into clean TextBoxItems
+        return assembleSplitOutcome(item, lineSpans, nowMs)
+    }
+
+    private fun splitMeasuredTextBox(
+        item: TextBoxItem,
+        boxBounds: Rect,
+        measured: TextWorldLayout,
+        testInside: (Offset) -> Boolean,
+        nowMs: Long
+    ): TextSplitOutcome {
+        val dx = item.x - measured.x
+        val dy = item.y - measured.y
+        val padLeftW = measured.padLeftWorld
+        val padTopW = measured.padTopWorld
+
+        val text = item.text
+        val lines = text.split('\n')
+        val lineSpans = ArrayList<List<WordSpan>>(lines.size)
+        var anyInside = false
+        var anyOutside = false
+        val tokenRegex = Regex("\\S+\\s*|\\s+")
+
+        var globalLineOffset = 0
+        for (line in lines) {
+            val lineLen = line.length
+            if (line.isBlank()) {
+                globalLineOffset += lineLen + 1
+                continue
+            }
+            val spansForLine = ArrayList<WordSpan>()
+            val tokens = tokenRegex.findAll(line).toList()
+
+            if (tokens.size == 1 && line.trim().length >= 3) {
+                val charInside = BooleanArray(lineLen) { cIdx ->
+                    val rect = measured.charBoundsWorld[globalLineOffset + cIdx].translate(dx, dy)
+                    testInside(rect.center)
+                }
+                if (charInside.any { it } && charInside.any { !it }) {
+                    var start = 0
+                    while (start < lineLen) {
+                        val flag = charInside[start]
+                        var end = start
+                        while (end + 1 < lineLen && charInside[end + 1] == flag) {
+                            end++
+                        }
+                        val sub = line.substring(start, end + 1)
+                        if (sub.isNotBlank()) {
+                            val firstCharRect = measured.charBoundsWorld[globalLineOffset + start].translate(dx, dy)
+                            val spanX = firstCharRect.left - padLeftW
+                            val spanY = firstCharRect.top - padTopW
+                            spansForLine.add(WordSpan(sub, spanX, spanY, flag))
+                            if (flag) anyInside = true else anyOutside = true
+                        }
+                        start = end + 1
+                    }
+                    if (spansForLine.isNotEmpty()) {
+                        lineSpans.add(spansForLine)
+                    }
+                    globalLineOffset += lineLen + 1
+                    continue
+                }
+            }
+
+            for (match in tokens) {
+                val rawToken = match.value
+                if (rawToken.isBlank()) continue
+                val startCol = match.range.first
+                val visibleEndCol = (startCol + rawToken.trimEnd().length - 1).coerceAtLeast(startCol)
+                val firstRect = measured.charBoundsWorld[globalLineOffset + startCol].translate(dx, dy)
+                val lastRect = measured.charBoundsWorld[globalLineOffset + visibleEndCol].translate(dx, dy)
+                val tokenCenter = Offset(
+                    x = (firstRect.left + lastRect.right) * 0.5f,
+                    y = (firstRect.top + firstRect.bottom) * 0.5f
+                )
+                val inside = testInside(tokenCenter)
+                if (inside) anyInside = true else anyOutside = true
+                spansForLine.add(
+                    WordSpan(
+                        text = rawToken,
+                        x = firstRect.left - padLeftW,
+                        y = firstRect.top - padTopW,
+                        inside = inside
+                    )
+                )
+            }
+            if (spansForLine.isNotEmpty()) {
+                lineSpans.add(spansForLine)
+            }
+            globalLineOffset += lineLen + 1
+        }
+
+        if (!anyInside) {
+            return if (testInside(boxBounds.center)) {
+                TextSplitOutcome.WholeSelected
+            } else {
+                TextSplitOutcome.NoneSelected
+            }
+        }
+        if (!anyOutside) {
+            return TextSplitOutcome.WholeSelected
+        }
+
+        return assembleSplitOutcome(item, lineSpans, nowMs)
+    }
+
+    private fun assembleSplitOutcome(
+        item: TextBoxItem,
+        lineSpans: List<List<WordSpan>>,
+        nowMs: Long
+    ): TextSplitOutcome {
         val unselectedBoxes = ArrayList<TextBoxItem>()
         val selectedBoxes = ArrayList<TextBoxItem>()
 
@@ -477,7 +630,7 @@ object CanvasSelectionHelper {
         )
     }
 
-    private fun normalizeLassoPolygon(raw: List<Offset>): List<Offset> {
+    private fun normalizeFreeformPolygon(raw: List<Offset>): List<Offset> {
         if (raw.size < 2) return emptyList()
         if (raw.size == 2) {
             val a = raw[0]
@@ -489,37 +642,32 @@ object CanvasSelectionHelper {
                 Offset(min(a.x, b.x), max(a.y, b.y))
             )
         }
-        // If user dragged nearly a straight diagonal line (like a rectangle marquee), expand into a box;
-        // otherwise treat as a closed freeform lasso loop.
-        val first = raw.first()
-        val last = raw.last()
-        val chordLen = hypot(last.x - first.x, last.y - first.y)
-        var pathLen = 0f
-        for (i in 1 until raw.size) {
-            pathLen += hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y)
+        // Downsample long freeform paths to <= 96 vertices for sub-millisecond ray-casting
+        if (raw.size <= 96) return raw
+        val step = raw.size.toFloat() / 96f
+        val simplified = ArrayList<Offset>(97)
+        for (i in 0 until 96) {
+            simplified.add(raw[(i * step).toInt().coerceIn(0, raw.lastIndex)])
         }
-        if (pathLen > 8f && chordLen / pathLen > 0.92f) {
-            val b = polygonBounds(raw)
-            return listOf(
-                Offset(b.left, b.top),
-                Offset(b.right, b.top),
-                Offset(b.right, b.bottom),
-                Offset(b.left, b.bottom)
-            )
-        }
-        return raw
+        simplified.add(raw.last())
+        return simplified
     }
 
-    private fun densifyStrokePoints(points: List<StrokePoint>, maxStep: Float): List<StrokePoint> {
-        if (points.size <= 1) return points
-        val out = ArrayList<StrokePoint>(points.size * 2)
+    private fun densifyStrokePoints(
+        points: List<StrokePoint>,
+        maxStep: Float,
+        maxTotalPoints: Int
+    ): List<StrokePoint> {
+        if (points.size <= 1 || points.size >= maxTotalPoints) return points
+        val out = ArrayList<StrokePoint>(min(maxTotalPoints + 16, points.size * 2))
         out.add(points[0])
         for (i in 1 until points.size) {
             val a = points[i - 1]
             val b = points[i]
             val dist = hypot(b.x - a.x, b.y - a.y)
-            if (dist > maxStep) {
-                val steps = (dist / maxStep).toInt().coerceIn(1, 64)
+            if (dist > maxStep && out.size < maxTotalPoints) {
+                val remainingBudget = (maxTotalPoints - out.size).coerceAtLeast(1)
+                val steps = (dist / maxStep).toInt().coerceIn(1, min(24, remainingBudget))
                 for (s in 1..steps) {
                     val t = s.toFloat() / (steps + 1).toFloat()
                     out.add(
@@ -536,13 +684,16 @@ object CanvasSelectionHelper {
         return out
     }
 
-    private fun checkMidpointCrossings(points: List<StrokePoint>, polygon: List<Offset>): Boolean {
+    private fun checkMidpointCrossings(
+        points: List<StrokePoint>,
+        testInside: (Offset) -> Boolean
+    ): Boolean {
         for (i in 0 until points.size - 1) {
             val mid = Offset(
                 (points[i].x + points[i + 1].x) * 0.5f,
                 (points[i].y + points[i + 1].y) * 0.5f
             )
-            if (isPointInPolygon(mid, polygon)) return true
+            if (testInside(mid)) return true
         }
         return false
     }

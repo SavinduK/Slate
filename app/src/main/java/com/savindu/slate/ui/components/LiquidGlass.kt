@@ -80,6 +80,7 @@ class LiquidGlassBackdropState(
     val contentLayer: GraphicsLayer
 ) {
     var rootOffset by mutableStateOf(Offset.Zero)
+    var isRecording: Boolean = false
 }
 
 val LocalLiquidGlassBackdrop = staticCompositionLocalOf<LiquidGlassBackdropState?> { null }
@@ -98,11 +99,23 @@ fun rememberLiquidGlassBackdrop(): LiquidGlassBackdropState {
 fun Modifier.liquidGlassBackdropSource(backdropState: LiquidGlassBackdropState): Modifier {
     return this
         .onGloballyPositioned { coords ->
-            backdropState.rootOffset = coords.boundsInRoot().topLeft
+            if (coords.isAttached) {
+                val topLeft = coords.boundsInRoot().topLeft
+                if (topLeft.x.isFinite() && topLeft.y.isFinite() &&
+                    (topLeft - backdropState.rootOffset).getDistanceSquared() > 0.25f
+                ) {
+                    backdropState.rootOffset = topLeft
+                }
+            }
         }
         .drawWithContent {
-            backdropState.contentLayer.record {
-                this@drawWithContent.drawContent()
+            backdropState.isRecording = true
+            try {
+                backdropState.contentLayer.record {
+                    this@drawWithContent.drawContent()
+                }
+            } finally {
+                backdropState.isRecording = false
             }
             drawLayer(backdropState.contentLayer)
         }
@@ -169,7 +182,14 @@ fun Modifier.liquidGlass(
 
     return this
         .onGloballyPositioned { coords ->
-            elementOffsetInRoot = coords.boundsInRoot().topLeft
+            if (coords.isAttached) {
+                val topLeft = coords.boundsInRoot().topLeft
+                if (topLeft.x.isFinite() && topLeft.y.isFinite() &&
+                    (topLeft - elementOffsetInRoot).getDistanceSquared() > 0.25f
+                ) {
+                    elementOffsetInRoot = topLeft
+                }
+            }
         }
         // Step A: Soft, low-opacity floating drop shadow (blur 24dp, y-offset 8dp, black at 11% alpha)
         // Rendered BEFORE clipping so the shadow radiates softly outside the glass capsule!
@@ -217,10 +237,15 @@ fun Modifier.liquidGlass(
             val h = size.height
 
             if (w > 1f && h > 1f) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdrop != null) {
+                val relX = if (backdrop != null) elementOffsetInRoot.x - backdrop.rootOffset.x else 0f
+                val relY = if (backdrop != null) elementOffsetInRoot.y - backdrop.rootOffset.y else 0f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    backdrop != null &&
+                    !backdrop.isRecording &&
+                    relX.isFinite() &&
+                    relY.isFinite()
+                ) {
                     // Android 12+ Real Backdrop Blur (20dp radius) + Vivid Saturation Boost (1.42)
-                    val relX = elementOffsetInRoot.x - backdrop.rootOffset.x
-                    val relY = elementOffsetInRoot.y - backdrop.rootOffset.y
                     val blurRadiusPx = 20.dp.toPx()
 
                     blurNodeHolder.drawBlurredBackdrop(

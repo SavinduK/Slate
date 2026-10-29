@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.savindu.slate.model.DefaultColorSwatches
 import com.savindu.slate.model.EraserMode
+import com.savindu.slate.model.SelectionMode
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
 import com.savindu.slate.ui.components.GlassCapsule
@@ -495,6 +496,100 @@ fun TextSettingsGlassPopover(
                 onColorPicked = onColorChange
             )
         }
+    }
+}
+
+/**
+ * Floating Liquid Glass Toggle Bar for switching between Freeform Lasso and Rectangle Selection.
+ */
+@Composable
+fun SelectionModeGlassBar(
+    selectionMode: SelectionMode,
+    onModeChange: (SelectionMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassCapsule(
+        cornerRadius = 999.dp,
+        modifier = modifier.testTag("selection_mode_toggle_bar")
+    ) {
+        Row(
+            modifier = Modifier.padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            SelectionModeChip(
+                icon = SlateIconType.SELECT,
+                label = stringResource(R.string.select_mode_freeform),
+                selected = selectionMode == SelectionMode.FREEFORM,
+                onClick = { onModeChange(SelectionMode.FREEFORM) },
+                testTag = "select_mode_freeform_button"
+            )
+            SelectionModeChip(
+                icon = SlateIconType.SELECT_RECT,
+                label = stringResource(R.string.select_mode_rectangle),
+                selected = selectionMode == SelectionMode.RECTANGLE,
+                onClick = { onModeChange(SelectionMode.RECTANGLE) },
+                testTag = "select_mode_rectangle_button"
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionModeChip(
+    icon: SlateIconType,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val palette = LocalSlatePalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .testTag(testTag)
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(CircleShape)
+            .background(if (selected) palette.glassBubbleActive else Color.Transparent)
+            .then(
+                if (selected) {
+                    Modifier.border(
+                        width = 1.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.78f),
+                                Color.White.copy(alpha = 0.16f)
+                            )
+                        ),
+                        shape = CircleShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        SlateVectorIcon(
+            icon = icon,
+            contentDescription = null,
+            size = 18.dp,
+            tint = if (selected) palette.textPrimary else palette.iconTint.copy(alpha = 0.72f),
+            strokeWidthDp = if (selected) 1.9.dp else 1.65.dp
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = if (selected) palette.textPrimary else palette.textSecondary
+        )
     }
 }
 

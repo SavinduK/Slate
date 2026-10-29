@@ -16,11 +16,13 @@ import com.savindu.slate.model.DefaultFavourites
 import com.savindu.slate.model.DriveSyncUiState
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.PlacedImageItem
+import com.savindu.slate.model.SelectionMode
 import com.savindu.slate.model.SlateDocument
 import com.savindu.slate.model.SlateSummary
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.TextBoxItem
+import com.savindu.slate.model.TextWorldLayout
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
 import com.savindu.slate.sync.DriveSyncEngine
@@ -90,6 +92,7 @@ data class BoardUiState(
     val isCustomizingFavourites: Boolean = false,
 
     // Selection & live state
+    val selectionMode: SelectionMode = SelectionMode.FREEFORM,
     val selectedTextId: String? = null,
     val editingTextId: String? = null,
     val selectedImageId: String? = null,
@@ -154,6 +157,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private val undoStack = ArrayDeque<BoardSnapshot>()
     private val redoStack = ArrayDeque<BoardSnapshot>()
     private val sessionDeletedItemIds = LinkedHashMap<String, Long>()
+    private val textWorldLayouts = HashMap<String, TextWorldLayout>()
     private var openDocVersion: Long = 1L
     private var openDocTitleUpdatedAt: Long = 0L
 
@@ -431,6 +435,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             redoStack.clear()
             sessionDeletedItemIds.clear()
             sessionDeletedItemIds.putAll(doc.deletedItemIds)
+            textWorldLayouts.clear()
             openDocVersion = doc.version
             openDocTitleUpdatedAt = doc.titleUpdatedAt
             isDirty = false
@@ -607,20 +612,32 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     fun onToolTapped(tool: ToolType) {
         _boardState.update { s ->
             if (s.activeTool == tool) {
-                val targetPopover = when (tool) {
-                    ToolType.PEN -> ActivePopover.PEN
-                    ToolType.ERASER -> ActivePopover.ERASER
-                    ToolType.HIGHLIGHTER -> ActivePopover.HIGHLIGHTER
-                    ToolType.TEXT -> ActivePopover.TEXT
-                    ToolType.SELECT -> ActivePopover.NONE
-                }
-                s.copy(
-                    activePopover = if (targetPopover == ActivePopover.NONE || s.activePopover == targetPopover) {
-                        ActivePopover.NONE
+                if (tool == ToolType.SELECT) {
+                    val toggledMode = if (s.selectionMode == SelectionMode.FREEFORM) {
+                        SelectionMode.RECTANGLE
                     } else {
-                        targetPopover
+                        SelectionMode.FREEFORM
                     }
-                )
+                    s.copy(
+                        selectionMode = toggledMode,
+                        activePopover = ActivePopover.NONE
+                    )
+                } else {
+                    val targetPopover = when (tool) {
+                        ToolType.PEN -> ActivePopover.PEN
+                        ToolType.ERASER -> ActivePopover.ERASER
+                        ToolType.HIGHLIGHTER -> ActivePopover.HIGHLIGHTER
+                        ToolType.TEXT -> ActivePopover.TEXT
+                        ToolType.SELECT -> ActivePopover.NONE
+                    }
+                    s.copy(
+                        activePopover = if (targetPopover == ActivePopover.NONE || s.activePopover == targetPopover) {
+                            ActivePopover.NONE
+                        } else {
+                            targetPopover
+                        }
+                    )
+                }
             } else {
                 s.copy(
                     activeTool = tool,
@@ -636,6 +653,19 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    fun setSelectionMode(mode: SelectionMode) {
+        _boardState.update { s ->
+            s.copy(
+                selectionMode = mode,
+                activePopover = ActivePopover.NONE
+            )
+        }
+    }
+
+    fun updateTextWorldLayout(textId: String, layout: TextWorldLayout) {
+        textWorldLayouts[textId] = layout
     }
 
     fun togglePopover(popover: ActivePopover) {
@@ -1119,15 +1149,17 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         scheduleDebouncedSave()
     }
 
-    // --- Select Tool (Lasso Selection of Text Parts, Ink Strokes & Objects) ---
+    // --- Select Tool (Rectangle & Freeform Lasso Selection of Text Parts, Ink Strokes & Objects) ---
 
     fun selectAtPoint(worldX: Float, worldY: Float) {
         val s = _boardState.value
         val pt = Offset(worldX, worldY)
+        val layoutsSnapshot = HashMap(textWorldLayouts)
 
-        // Check typed text boxes first (topmost first)
+        // Check typed text boxes first (topmost first) using exact measured bounds when available
         val hitText = s.texts.lastOrNull {
-            it.text.isNotBlank() && it.approximateBounds().inflate(10f).contains(pt)
+            it.text.isNotBlank() &&
+                CanvasSelectionHelper.resolveTextBoxBounds(it, layoutsSnapshot).inflate(10f).contains(pt)
         }
         if (hitText != null) {
             val bounds = CanvasSelectionHelper.computeSelectionBounds(
@@ -1136,7 +1168,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 texts = s.texts,
                 selectedTextIds = setOf(hitText.id),
                 images = s.images,
-                selectedImageIds = emptySet()
+                selectedImageIds = emptySet(),
+                textLayouts = layoutsSnapshot
             )
             _boardState.update {
                 it.copy(
@@ -1163,7 +1196,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 texts = s.texts,
                 selectedTextIds = emptySet(),
                 images = s.images,
-                selectedImageIds = emptySet()
+                selectedImageIds = emptySet(),
+                textLayouts = layoutsSnapshot
             )
             _boardState.update {
                 it.copy(
@@ -1188,7 +1222,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 texts = s.texts,
                 selectedTextIds = emptySet(),
                 images = s.images,
-                selectedImageIds = setOf(hitImg.id)
+                selectedImageIds = setOf(hitImg.id),
+                textLayouts = layoutsSnapshot
             )
             _boardState.update {
                 it.copy(
@@ -1208,8 +1243,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Commits a freeform lasso path around handwritten text strokes, partial typed text words/characters,
-     * or placed images. Automatically splits strokes or multi-word text boxes if only part was circled.
+     * Commits a freeform lasso or rectangle marquee around handwritten strokes, partial typed text
+     * words/characters, or placed images. Automatically splits strokes or multi-word text boxes if
+     * only part was enclosed.
      */
     fun commitLassoSelection(lassoWorldPoints: List<Offset>) {
         if (lassoWorldPoints.size < 2) {
@@ -1218,11 +1254,14 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
         val s = _boardState.value
         val now = System.currentTimeMillis()
+        val layoutsSnapshot = HashMap(textWorldLayouts)
         val partition = CanvasSelectionHelper.partitionSelectionByLasso(
             rawLassoPoints = lassoWorldPoints,
             strokes = s.strokes,
             texts = s.texts,
             images = s.images,
+            selectionMode = s.selectionMode,
+            textLayouts = layoutsSnapshot,
             nowMs = now
         )
 
@@ -1235,6 +1274,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             pushUndoSnapshot()
             for (oldId in partition.replacedItemIds) {
                 sessionDeletedItemIds[oldId] = now
+                textWorldLayouts.remove(oldId)
             }
             isDirty = true
         }
@@ -1270,6 +1310,19 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
         val now = System.currentTimeMillis()
         isDirty = true
+
+        // Keep measured text layout coordinates synchronized with the translation delta
+        for (textId in s.selectedTextIds) {
+            val prev = textWorldLayouts[textId]
+            if (prev != null) {
+                textWorldLayouts[textId] = prev.copy(
+                    x = prev.x + worldDelta.x,
+                    y = prev.y + worldDelta.y,
+                    boxBoundsWorld = prev.boxBoundsWorld.translate(worldDelta.x, worldDelta.y),
+                    charBoundsWorld = prev.charBoundsWorld.map { it.translate(worldDelta.x, worldDelta.y) }
+                )
+            }
+        }
 
         _boardState.update { state ->
             val movedStrokes = if (state.selectedStrokeIds.isEmpty()) {
@@ -1340,7 +1393,10 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         pushUndoSnapshot()
         val now = System.currentTimeMillis()
         s.selectedStrokeIds.forEach { sessionDeletedItemIds[it] = now }
-        s.selectedTextIds.forEach { sessionDeletedItemIds[it] = now }
+        s.selectedTextIds.forEach {
+            sessionDeletedItemIds[it] = now
+            textWorldLayouts.remove(it)
+        }
         s.selectedImageIds.forEach { sessionDeletedItemIds[it] = now }
         isDirty = true
 

@@ -13,10 +13,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -94,6 +96,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -108,9 +111,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.PlacedImageItem
+import com.savindu.slate.model.SelectionMode
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.TextBoxItem
+import com.savindu.slate.model.TextWorldLayout
 import com.savindu.slate.model.ToolType
 import com.savindu.slate.ui.canvas.StrokeBitmapCache
 import com.savindu.slate.ui.canvas.StrokeRenderer.drawComposeStroke
@@ -131,6 +136,7 @@ import com.savindu.slate.viewmodel.BoardUiState
 import com.savindu.slate.viewmodel.SlateViewModel
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -147,16 +153,17 @@ fun BoardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val focusManager = LocalFocusManager.current
 
-    // Live GraphicsLayer capturing the whiteboard, strokes, texts, and placed images
-    // so every floating Liquid Glass control blurs & saturates content passing beneath it!
+    // Live GraphicsLayer capturing ONLY passive canvas/text content (never any .liquidGlass child!)
+    // so floating Liquid Glass controls blur content underneath with zero cyclic RenderNode hazard.
     val backdropState = rememberLiquidGlassBackdrop()
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var isEditingTitle by remember { mutableStateOf(false) }
 
-    // Live stroke points while actively drawing, and live lasso path while dragging Select tool
+    // Live stroke points while drawing, live selection path/marquee points, and live drag offset
     val livePoints = remember { mutableStateListOf<StrokePoint>() }
     val liveLassoPoints = remember { mutableStateListOf<Offset>() }
+    var selectionDragOffsetWorld by remember { mutableStateOf(Offset.Zero) }
     var eraserCursorWorld by remember { mutableStateOf<Offset?>(null) }
 
     // Offscreen bitmap cache for completed strokes (high performance on large boards)
@@ -164,6 +171,20 @@ fun BoardScreen(
 
     LaunchedEffect(slateId) {
         viewModel.openBoard(slateId)
+    }
+
+    // Safely release IME/text focus whenever switching away from the Text tool
+    LaunchedEffect(uiState.activeTool) {
+        if (uiState.activeTool != ToolType.TEXT && !isEditingTitle) {
+            focusManager.clearFocus()
+        }
+    }
+
+    // Reset live drag offset if selection is cleared externally (e.g., Undo/Redo/Delete/Tool change)
+    LaunchedEffect(uiState.hasLassoSelection) {
+        if (!uiState.hasLassoSelection) {
+            selectionDragOffsetWorld = Offset.Zero
+        }
     }
 
     // Autosave when leaving screen or backgrounding app
@@ -187,6 +208,7 @@ fun BoardScreen(
             uiState.hasLassoSelection ||
             uiState.isCustomizingFavourites
         ) {
+            selectionDragOffsetWorld = Offset.Zero
             viewModel.dismissPopoversAndSelections()
             focusManager.clearFocus()
         } else {
@@ -212,6 +234,32 @@ fun BoardScreen(
     val favLimitMsg = stringResource(R.string.favourites_limit_reached)
 
     val currentState by rememberUpdatedState(uiState)
+    val isActivelyDraggingSelection = selectionDragOffsetWorld != Offset.Zero && uiState.hasLassoSelection
+
+    // When dragging selected strokes, cache unselected strokes once and render selected strokes live at 120fps
+    val strokesForCache = remember(
+        uiState.strokes,
+        uiState.selectedStrokeIds,
+        isActivelyDraggingSelection
+    ) {
+        if (isActivelyDraggingSelection && uiState.selectedStrokeIds.isNotEmpty()) {
+            uiState.strokes.filterNot { it.id in uiState.selectedStrokeIds }
+        } else {
+            uiState.strokes
+        }
+    }
+
+    val movingSelectedStrokes = remember(
+        uiState.strokes,
+        uiState.selectedStrokeIds,
+        isActivelyDraggingSelection
+    ) {
+        if (isActivelyDraggingSelection && uiState.selectedStrokeIds.isNotEmpty()) {
+            uiState.strokes.filter { it.id in uiState.selectedStrokeIds }
+        } else {
+            emptyList()
+        }
+    }
 
     ProvideLiquidGlassBackdrop(backdropState = backdropState) {
         Box(
@@ -219,16 +267,16 @@ fun BoardScreen(
                 .fillMaxSize()
                 .onSizeChanged { viewportSize = it }
         ) {
-            // 1. LIVE CANVAS + CONTENT LAYER RECORDED INTO GRAPHICS LAYER FOR REAL LIQUID GLASS BLUR
+            // 1. PASSIVE CANVAS + TEXT BACKDROP LAYER (Strictly ZERO .liquidGlass modifiers inside!)
             val cachedCompletedBitmap = remember(
-                uiState.strokes,
+                strokesForCache,
                 viewportSize,
                 uiState.zoomScale,
                 uiState.panOffset,
                 palette.isDark
             ) {
                 strokeBitmapCache.getOrRender(
-                    strokes = uiState.strokes,
+                    strokes = strokesForCache,
                     viewportWidth = viewportSize.width,
                     viewportHeight = viewportSize.height,
                     scale = uiState.zoomScale,
@@ -264,7 +312,7 @@ fun BoardScreen(
                                 var singleFingerPanMode = false
                                 var isLassoDrawingMode = false
                                 var isMovingSelectionMode = false
-                                var selectionMoveSnapshotTaken = false
+                                var accumulatedMoveWorld = Offset.Zero
                                 val startScreenPos = firstDown.position
 
                                 if (currentState.activePopover != ActivePopover.NONE ||
@@ -285,14 +333,14 @@ fun BoardScreen(
 
                                 if (isSelectTool) {
                                     firstDown.consume()
-                                    focusManager.clearFocus()
                                     val existingBounds = currentState.selectionBoundsWorld
-                                    val hitPad = 14f / currentState.zoomScale.coerceAtLeast(0.2f)
+                                    val hitPad = 16f / currentState.zoomScale.coerceAtLeast(0.2f)
                                     if (currentState.hasLassoSelection &&
                                         existingBounds != null &&
                                         existingBounds.inflate(hitPad).contains(startWorld)
                                     ) {
                                         isMovingSelectionMode = true
+                                        selectionDragOffsetWorld = Offset.Zero
                                     } else {
                                         isLassoDrawingMode = true
                                         liveLassoPoints.clear()
@@ -300,7 +348,6 @@ fun BoardScreen(
                                     }
                                 } else if (isDrawingInput && currentState.activeTool != ToolType.TEXT) {
                                     firstDown.consume()
-                                    focusManager.clearFocus()
                                     if (currentState.selectedImageId != null ||
                                         currentState.editingTextId != null ||
                                         currentState.hasLassoSelection
@@ -350,6 +397,8 @@ fun BoardScreen(
                                         ) {
                                             livePoints.clear()
                                             liveLassoPoints.clear()
+                                            selectionDragOffsetWorld = Offset.Zero
+                                            accumulatedMoveWorld = Offset.Zero
                                             isLassoDrawingMode = false
                                             isMovingSelectionMode = false
                                             eraserCursorWorld = null
@@ -407,37 +456,45 @@ fun BoardScreen(
                                             val stepScreen = pointer.position - lastMoveScreenPos
                                             lastMoveScreenPos = pointer.position
                                             if (totalMovementPx > 3f &&
-                                                (kotlin.math.abs(stepScreen.x) > 0.2f || kotlin.math.abs(stepScreen.y) > 0.2f)
+                                                (kotlin.math.abs(stepScreen.x) > 0.1f || kotlin.math.abs(stepScreen.y) > 0.1f)
                                             ) {
-                                                if (!selectionMoveSnapshotTaken) {
-                                                    viewModel.beginObjectTransformSnapshot()
-                                                    selectionMoveSnapshotTaken = true
-                                                }
                                                 val s = currentState.zoomScale.coerceAtLeast(0.05f)
-                                                viewModel.moveLassoSelection(
-                                                    Offset(stepScreen.x / s, stepScreen.y / s)
-                                                )
+                                                val stepWorld = Offset(stepScreen.x / s, stepScreen.y / s)
+                                                accumulatedMoveWorld += stepWorld
+                                                selectionDragOffsetWorld = accumulatedMoveWorld
                                             }
                                         } else if (isLassoDrawingMode) {
-                                            for (hist in pointer.historical) {
-                                                val wPt = screenToWorld(
-                                                    hist.position,
-                                                    currentState.zoomScale,
-                                                    currentState.panOffset
-                                                )
-                                                val lastL = liveLassoPoints.lastOrNull()
-                                                if (lastL == null || hypot(wPt.x - lastL.x, wPt.y - lastL.y) >= 2f) {
-                                                    liveLassoPoints.add(wPt)
-                                                }
-                                            }
                                             val currWorld = screenToWorld(
                                                 pointer.position,
                                                 currentState.zoomScale,
                                                 currentState.panOffset
                                             )
-                                            val lastL = liveLassoPoints.lastOrNull()
-                                            if (lastL == null || hypot(currWorld.x - lastL.x, currWorld.y - lastL.y) >= 2f) {
-                                                liveLassoPoints.add(currWorld)
+                                            if (currentState.selectionMode == SelectionMode.RECTANGLE) {
+                                                if (liveLassoPoints.isEmpty()) {
+                                                    liveLassoPoints.add(startWorld)
+                                                }
+                                                if (liveLassoPoints.size == 1) {
+                                                    liveLassoPoints.add(currWorld)
+                                                } else {
+                                                    liveLassoPoints[1] = currWorld
+                                                }
+                                            } else {
+                                                val minStepWorld = 4f / currentState.zoomScale.coerceAtLeast(0.2f)
+                                                for (hist in pointer.historical) {
+                                                    val wPt = screenToWorld(
+                                                        hist.position,
+                                                        currentState.zoomScale,
+                                                        currentState.panOffset
+                                                    )
+                                                    val lastL = liveLassoPoints.lastOrNull()
+                                                    if (lastL == null || hypot(wPt.x - lastL.x, wPt.y - lastL.y) >= minStepWorld) {
+                                                        liveLassoPoints.add(wPt)
+                                                    }
+                                                }
+                                                val lastL = liveLassoPoints.lastOrNull()
+                                                if (lastL == null || hypot(currWorld.x - lastL.x, currWorld.y - lastL.y) >= minStepWorld) {
+                                                    liveLassoPoints.add(currWorld)
+                                                }
                                             }
                                         }
                                         pointer.consume()
@@ -494,16 +551,26 @@ fun BoardScreen(
                                 eraserCursorWorld = null
 
                                 if (!switchedToTransform && isSelectTool) {
-                                    if (isLassoDrawingMode) {
+                                    if (isMovingSelectionMode) {
+                                        val finalDelta = accumulatedMoveWorld
+                                        if (hypot(finalDelta.x, finalDelta.y) > 0.4f) {
+                                            viewModel.beginObjectTransformSnapshot()
+                                            viewModel.moveLassoSelection(finalDelta)
+                                        } else if (totalMovementPx < 14f) {
+                                            // Tap inside without dragging keeps selection intact
+                                        }
+                                        selectionDragOffsetWorld = Offset.Zero
+                                    } else if (isLassoDrawingMode) {
                                         val capturedLasso = liveLassoPoints.toList()
                                         liveLassoPoints.clear()
-                                        if (totalMovementPx < 18f) {
+                                        if (totalMovementPx < 14f) {
                                             viewModel.selectAtPoint(startWorld.x, startWorld.y)
                                         } else {
                                             viewModel.commitLassoSelection(capturedLasso)
                                         }
                                     } else {
                                         liveLassoPoints.clear()
+                                        selectionDragOffsetWorld = Offset.Zero
                                     }
                                 } else if (!switchedToTransform && livePoints.isNotEmpty()) {
                                     val committed = livePoints.toList()
@@ -512,6 +579,7 @@ fun BoardScreen(
                                     viewModel.setActivelyDrawing(false)
                                 } else {
                                     liveLassoPoints.clear()
+                                    selectionDragOffsetWorld = Offset.Zero
                                     viewModel.setActivelyDrawing(false)
                                     if (elapsedMs < 340L && totalMovementPx < 26f) {
                                         when (maxPointersSeen) {
@@ -543,8 +611,13 @@ fun BoardScreen(
                     }) {
                         for (img in uiState.images) {
                             val bmp = viewModel.repository.getImageBitmapSync(img.fileName) ?: continue
-                            val cx = img.x + img.width / 2f
-                            val cy = img.y + img.height / 2f
+                            val dragShift = if (isActivelyDraggingSelection && img.id in uiState.selectedImageIds) {
+                                selectionDragOffsetWorld
+                            } else {
+                                Offset.Zero
+                            }
+                            val cx = img.x + dragShift.x + img.width / 2f
+                            val cy = img.y + dragShift.y + img.height / 2f
                             withTransform({
                                 translate(cx, cy)
                                 rotate(img.rotation, pivot = Offset.Zero)
@@ -565,14 +638,28 @@ fun BoardScreen(
                         }
                     }
 
-                    // Layer B: Cached Completed Strokes + Live Active Stroke in an isolated layer
+                    // Layer B: Cached Completed Strokes + Moving Selected Strokes + Live Active Stroke
                     drawContext.canvas.saveLayer(
-                        androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height),
+                        Rect(0f, 0f, size.width, size.height),
                         androidx.compose.ui.graphics.Paint()
                     )
 
                     if (cachedCompletedBitmap != null) {
                         drawImage(image = cachedCompletedBitmap.asImageBitmap())
+                    }
+
+                    if (movingSelectedStrokes.isNotEmpty()) {
+                        withTransform({
+                            translate(
+                                uiState.panOffset.x + selectionDragOffsetWorld.x * uiState.zoomScale,
+                                uiState.panOffset.y + selectionDragOffsetWorld.y * uiState.zoomScale
+                            )
+                            scale(uiState.zoomScale, uiState.zoomScale, pivot = Offset.Zero)
+                        }) {
+                            for (selStroke in movingSelectedStrokes) {
+                                drawComposeStroke(selStroke, isDarkCanvas = palette.isDark)
+                            }
+                        }
                     }
 
                     if (livePoints.isNotEmpty()) {
@@ -625,7 +712,7 @@ fun BoardScreen(
                         }
                     }
 
-                    // Layer D: Live Select Lasso Path & Active Selection Marquee Box
+                    // Layer D: Live Select Preview (Rectangle or Freeform Lasso) & Active Selection Box
                     if (liveLassoPoints.size >= 2 || uiState.selectionBoundsWorld != null) {
                         withTransform({
                             translate(uiState.panOffset.x, uiState.panOffset.y)
@@ -638,31 +725,62 @@ fun BoardScreen(
                             )
 
                             if (liveLassoPoints.size >= 2) {
-                                val lassoPath = Path().apply {
-                                    moveTo(liveLassoPoints[0].x, liveLassoPoints[0].y)
-                                    for (i in 1 until liveLassoPoints.size) {
-                                        lineTo(liveLassoPoints[i].x, liveLassoPoints[i].y)
-                                    }
-                                    close()
-                                }
-                                drawPath(
-                                    path = lassoPath,
-                                    color = Color(0xFF3B82F6).copy(alpha = 0.10f)
-                                )
-                                drawPath(
-                                    path = lassoPath,
-                                    color = Color(0xFF3B82F6).copy(alpha = 0.88f),
-                                    style = Stroke(
-                                        width = 1.8f * invZoom,
-                                        cap = StrokeCap.Round,
-                                        join = StrokeJoin.Round,
-                                        pathEffect = dashEffect
+                                if (uiState.selectionMode == SelectionMode.RECTANGLE) {
+                                    val p0 = liveLassoPoints.first()
+                                    val p1 = liveLassoPoints.last()
+                                    val rectLeft = min(p0.x, p1.x)
+                                    val rectTop = min(p0.y, p1.y)
+                                    val rectW = max(1f, kotlin.math.abs(p1.x - p0.x))
+                                    val rectH = max(1f, kotlin.math.abs(p1.y - p0.y))
+                                    val cornerR = 8f * invZoom
+                                    drawRoundRect(
+                                        color = Color(0xFF3B82F6).copy(alpha = 0.10f),
+                                        topLeft = Offset(rectLeft, rectTop),
+                                        size = Size(rectW, rectH),
+                                        cornerRadius = CornerRadius(cornerR, cornerR)
                                     )
-                                )
+                                    drawRoundRect(
+                                        color = Color(0xFF3B82F6).copy(alpha = 0.90f),
+                                        topLeft = Offset(rectLeft, rectTop),
+                                        size = Size(rectW, rectH),
+                                        cornerRadius = CornerRadius(cornerR, cornerR),
+                                        style = Stroke(
+                                            width = 1.8f * invZoom,
+                                            pathEffect = dashEffect
+                                        )
+                                    )
+                                } else {
+                                    val lassoPath = Path().apply {
+                                        moveTo(liveLassoPoints[0].x, liveLassoPoints[0].y)
+                                        for (i in 1 until liveLassoPoints.size) {
+                                            lineTo(liveLassoPoints[i].x, liveLassoPoints[i].y)
+                                        }
+                                        close()
+                                    }
+                                    drawPath(
+                                        path = lassoPath,
+                                        color = Color(0xFF3B82F6).copy(alpha = 0.10f)
+                                    )
+                                    drawPath(
+                                        path = lassoPath,
+                                        color = Color(0xFF3B82F6).copy(alpha = 0.88f),
+                                        style = Stroke(
+                                            width = 1.8f * invZoom,
+                                            cap = StrokeCap.Round,
+                                            join = StrokeJoin.Round,
+                                            pathEffect = dashEffect
+                                        )
+                                    )
+                                }
                             }
 
-                            val selRect = uiState.selectionBoundsWorld
-                            if (selRect != null && uiState.hasLassoSelection) {
+                            val rawSelRect = uiState.selectionBoundsWorld
+                            if (rawSelRect != null && uiState.hasLassoSelection) {
+                                val selRect = if (isActivelyDraggingSelection) {
+                                    rawSelRect.translate(selectionDragOffsetWorld.x, selectionDragOffsetWorld.y)
+                                } else {
+                                    rawSelRect
+                                }
                                 val cornerR = 12f * invZoom
                                 drawRoundRect(
                                     color = Color(0xFF3B82F6).copy(alpha = 0.08f),
@@ -680,7 +798,6 @@ fun BoardScreen(
                                         pathEffect = dashEffect
                                     )
                                 )
-                                // Subtle corner anchor dots
                                 val dotR = 4.2f * invZoom
                                 listOf(
                                     selRect.topLeft,
@@ -705,7 +822,31 @@ fun BoardScreen(
                     }
                 }
 
-                // 2. INTERACTIVE PLACED IMAGE OVERLAYS (Disabled when Select tool is active so lasso/group-move works seamlessly)
+                // Passive Canvas Text Layer (NO .liquidGlass modifiers inside backdropSource!)
+                uiState.texts.forEach { textItem ->
+                    if (uiState.editingTextId != textItem.id) {
+                        val textShift = if (isActivelyDraggingSelection && textItem.id in uiState.selectedTextIds) {
+                            selectionDragOffsetWorld
+                        } else {
+                            Offset.Zero
+                        }
+                        PassiveCanvasTextNode(
+                            item = textItem,
+                            worldShift = textShift,
+                            zoomScale = uiState.zoomScale,
+                            panOffset = uiState.panOffset,
+                            reportLayout = !isActivelyDraggingSelection,
+                            onMeasuredWorldLayout = { layout ->
+                                viewModel.updateTextWorldLayout(textItem.id, layout)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 2. INTERACTIVE CANVAS CHROME LAYER (Sibling OUTSIDE liquidGlassBackdropSource so
+            //    Liquid Glass delete/resize badges blur the canvas cleanly with zero cyclic recording!)
+            Box(modifier = Modifier.fillMaxSize()) {
                 uiState.images.forEach { imageItem ->
                     PlacedImageInteractiveOverlay(
                         item = imageItem,
@@ -722,9 +863,8 @@ fun BoardScreen(
                     )
                 }
 
-                // 3. INTERACTIVE CANVAS TEXT BOXES (Pass-through pointer input when Select tool is active so user can lasso parts of text!)
                 uiState.texts.forEach { textItem ->
-                    CanvasTextBoxOverlay(
+                    CanvasTextInteractiveOverlay(
                         item = textItem,
                         isSelected = uiState.selectedTextId == textItem.id,
                         isEditing = uiState.editingTextId == textItem.id,
@@ -737,15 +877,23 @@ fun BoardScreen(
                         onTransform = { panDeltaW, scaleF ->
                             viewModel.transformTextBox(textItem.id, panDeltaW, scaleF)
                         },
-                        onDelete = { viewModel.deleteTextBox(textItem.id) }
+                        onDelete = { viewModel.deleteTextBox(textItem.id) },
+                        onMeasuredWorldLayout = { layout ->
+                            viewModel.updateTextWorldLayout(textItem.id, layout)
+                        }
                     )
                 }
 
-                // 3b. FLOATING DELETE ACTION ON ACTIVE LASSO SELECTION
                 val activeSelBounds = uiState.selectionBoundsWorld
                 if (activeSelBounds != null && uiState.hasLassoSelection) {
+                    val displayedBounds = if (isActivelyDraggingSelection) {
+                        activeSelBounds.translate(selectionDragOffsetWorld.x, selectionDragOffsetWorld.y)
+                    } else {
+                        activeSelBounds
+                    }
                     LassoSelectionDeleteBadge(
-                        boundsWorld = activeSelBounds,
+                        boundsWorld = displayedBounds,
+                        viewportSize = viewportSize,
                         zoomScale = uiState.zoomScale,
                         panOffset = uiState.panOffset,
                         onDelete = viewModel::deleteLassoSelection
@@ -753,7 +901,7 @@ fun BoardScreen(
                 }
             }
 
-            // 4. FLOATING LIQUID GLASS TOP OVERLAYS (Icons stay crisp and steady while writing)
+            // 3. FLOATING LIQUID GLASS TOP OVERLAYS (Icons stay crisp and steady while writing)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -762,60 +910,75 @@ fun BoardScreen(
                 val isWideScreen = maxWidth >= 780.dp
 
                 if (isWideScreen) {
-                    // Single unified top row on tablets / landscape:
-                    // Left (Back + Title Pill) | Center (4 Tools Capsule) | Right (Undo, Redo, Import, Share, New)
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 12.dp)
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TopLeftBackAndTitleRow(
-                            title = uiState.title,
-                            isEditingTitle = isEditingTitle,
-                            onToggleEditTitle = { editing ->
-                                isEditingTitle = editing
-                                if (!editing) viewModel.commitTitleEdit()
-                            },
-                            onTitleChange = viewModel::updateBoardTitle,
-                            onBack = {
-                                viewModel.stopBoardSessionAndSave()
-                                onNavigateBack()
-                            },
-                            modifier = Modifier.align(Alignment.CenterStart)
-                        )
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            TopLeftBackAndTitleRow(
+                                title = uiState.title,
+                                isEditingTitle = isEditingTitle,
+                                onToggleEditTitle = { editing ->
+                                    isEditingTitle = editing
+                                    if (!editing) viewModel.commitTitleEdit()
+                                },
+                                onTitleChange = viewModel::updateBoardTitle,
+                                onBack = {
+                                    viewModel.stopBoardSessionAndSave()
+                                    onNavigateBack()
+                                },
+                                modifier = Modifier.align(Alignment.CenterStart)
+                            )
 
-                        TopCenterToolsCapsule(
-                            activeTool = uiState.activeTool,
-                            onToolTapped = viewModel::onToolTapped,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
+                            TopCenterToolsCapsule(
+                                activeTool = uiState.activeTool,
+                                selectionMode = uiState.selectionMode,
+                                onToolTapped = viewModel::onToolTapped,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
 
-                        TopRightActionsCapsule(
-                            activePopover = uiState.activePopover,
-                            canUndo = uiState.canUndo,
-                            canRedo = uiState.canRedo,
-                            onUndoClick = viewModel::undo,
-                            onRedoClick = viewModel::redo,
-                            onImportClick = { viewModel.togglePopover(ActivePopover.IMPORT_MENU) },
-                            onShareClick = { viewModel.togglePopover(ActivePopover.SHARE_MENU) },
-                            onNewSlateClick = {
-                                viewModel.createAndOpenSlate { newId ->
-                                    onNavigateToNewSlate(newId)
-                                }
-                            },
-                            modifier = Modifier.align(Alignment.CenterEnd)
-                        )
+                            TopRightActionsCapsule(
+                                activePopover = uiState.activePopover,
+                                canUndo = uiState.canUndo,
+                                canRedo = uiState.canRedo,
+                                onUndoClick = viewModel::undo,
+                                onRedoClick = viewModel::redo,
+                                onImportClick = { viewModel.togglePopover(ActivePopover.IMPORT_MENU) },
+                                onShareClick = { viewModel.togglePopover(ActivePopover.SHARE_MENU) },
+                                onNewSlateClick = {
+                                    viewModel.createAndOpenSlate { newId ->
+                                        onNavigateToNewSlate(newId)
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = uiState.activeTool == ToolType.SELECT,
+                            enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+                                expandVertically(expandFrom = Alignment.Top) +
+                                scaleIn(initialScale = 0.90f),
+                            exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                                shrinkVertically(shrinkTowards = Alignment.Top) +
+                                scaleOut(targetScale = 0.90f)
+                        ) {
+                            SelectionModeGlassBar(
+                                selectionMode = uiState.selectionMode,
+                                onModeChange = viewModel::setSelectionMode
+                            )
+                        }
                     }
                 } else {
-                    // Compact phone portrait layout:
-                    // Row 1: Top-left (Back circle + Editable Title glass pill) & Top-right (Undo, Redo, Import, Share, New capsule)
-                    // Row 2: Top-center 4-tool Liquid Glass capsule floating cleanly beneath
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -857,15 +1020,30 @@ fun BoardScreen(
 
                         TopCenterToolsCapsule(
                             activeTool = uiState.activeTool,
+                            selectionMode = uiState.selectionMode,
                             onToolTapped = viewModel::onToolTapped
                         )
+
+                        AnimatedVisibility(
+                            visible = uiState.activeTool == ToolType.SELECT,
+                            enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+                                expandVertically(expandFrom = Alignment.Top) +
+                                scaleIn(initialScale = 0.90f),
+                            exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                                shrinkVertically(shrinkTowards = Alignment.Top) +
+                                scaleOut(targetScale = 0.90f)
+                        ) {
+                            SelectionModeGlassBar(
+                                selectionMode = uiState.selectionMode,
+                                onModeChange = viewModel::setSelectionMode
+                            )
+                        }
                     }
                 }
 
-                // 5. LIQUID GLASS POPOVERS (Morphing smoothly below the top capsules)
+                // 4. LIQUID GLASS POPOVERS (Morphing smoothly below the top capsules)
                 val topPopoverPadding = if (isWideScreen) 74.dp else 132.dp
 
-                // Center Tool Popovers (Pen, Eraser, Highlighter, Text)
                 val penPresetFavIdx = uiState.matchingFavouriteIndex(
                     com.savindu.slate.model.ToolPreset(
                         ToolType.PEN,
@@ -1011,7 +1189,7 @@ fun BoardScreen(
                     }
                 }
 
-                // 6. RIGHT EDGE VERTICALLY CENTERED: Customizable Favourites Capsule
+                // 5. RIGHT EDGE VERTICALLY CENTERED: Customizable Favourites Capsule
                 val isBrushToolSelected = uiState.activeTool == ToolType.PEN ||
                     uiState.activeTool == ToolType.HIGHLIGHTER
                 val isCurrentBrushSaved = uiState.matchingFavouriteIndex() >= 0
@@ -1027,7 +1205,7 @@ fun BoardScreen(
                     ) {
                         FavouritesVerticalGlassCapsule(
                             favourites = uiState.favourites,
-                            activeIndex = uiState.activeFavouriteIndex,
+                            activeIndex = if (isBrushToolSelected) uiState.activeFavouriteIndex else -1,
                             canQuickAddCurrentBrush = canQuickAddCurrentBrush,
                             isCustomizing = uiState.isCustomizingFavourites,
                             onSelectSlot = viewModel::selectFavouriteSlot,
@@ -1049,7 +1227,7 @@ fun BoardScreen(
                     }
                 }
 
-                // 7. SUBTLE "SAVED" & STATUS LIQUID GLASS INDICATOR (Bottom-center above gesture bar)
+                // 6. SUBTLE "SAVED" & STATUS LIQUID GLASS INDICATOR (Bottom-center above gesture bar)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1139,7 +1317,6 @@ private fun TopLeftBackAndTitleRow(
             testTagName = "board_back_button"
         )
 
-        // Editable Title Liquid Glass Pill (0.94 spring scale & brighten on press, adaptive text color)
         GlassCapsule(
             cornerRadius = 999.dp,
             brightenAlpha = pillBrighten,
@@ -1201,10 +1378,10 @@ private fun TopLeftBackAndTitleRow(
 @Composable
 private fun TopCenterToolsCapsule(
     activeTool: ToolType,
+    selectionMode: SelectionMode,
     onToolTapped: (ToolType) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Horizontal toolbar tools: Pen, Eraser, Highlighter, Text, Select
     val tools = listOf(
         ToolType.PEN,
         ToolType.ERASER,
@@ -1213,6 +1390,11 @@ private fun TopCenterToolsCapsule(
         ToolType.SELECT
     )
     val selectedIdx = tools.indexOf(activeTool).coerceAtLeast(0)
+    val selectIcon = if (selectionMode == SelectionMode.RECTANGLE) {
+        SlateIconType.SELECT_RECT
+    } else {
+        SlateIconType.SELECT
+    }
 
     SlidingToolGlassCapsule(
         selectedIndex = selectedIdx,
@@ -1221,7 +1403,7 @@ private fun TopCenterToolsCapsule(
             SlateIconType.ERASER to stringResource(R.string.tool_eraser),
             SlateIconType.HIGHLIGHTER to stringResource(R.string.tool_highlighter),
             SlateIconType.TEXT to stringResource(R.string.tool_text),
-            SlateIconType.SELECT to stringResource(R.string.tool_select)
+            selectIcon to stringResource(R.string.tool_select)
         ),
         testTags = listOf(
             "tool_pen_button",
@@ -1247,7 +1429,6 @@ private fun TopRightActionsCapsule(
     onNewSlateClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Top-right glass action bar now hosts Undo, Redo, Import Image, Share, New Slate
     GlassCapsule(
         cornerRadius = 999.dp,
         modifier = modifier.testTag("top_right_actions_capsule")
@@ -1305,9 +1486,7 @@ private fun TopRightActionsCapsule(
 }
 
 /**
- * Interactive overlay for Placed Images:
- * - Tapping selects the image
- * - Selected images display a luminous Liquid Glass bounding frame with circular corner handles
+ * Interactive overlay for Placed Images (lives OUTSIDE liquidGlassBackdropSource).
  */
 @Composable
 private fun PlacedImageInteractiveOverlay(
@@ -1327,13 +1506,12 @@ private fun PlacedImageInteractiveOverlay(
     val screenW = item.width * zoomScale
     val screenH = item.height * zoomScale
 
-    if (screenW < 6f || screenH < 6f) return
+    if (!screenLeft.isFinite() || !screenTop.isFinite() || screenW < 6f || screenH < 6f) return
 
     val widthDp = with(density) { screenW.toDp() }
     val heightDp = with(density) { screenH.toDp() }
 
     val currentZoom by rememberUpdatedState(zoomScale)
-    val currentScale by rememberUpdatedState(item.scale)
 
     Box(
         modifier = Modifier
@@ -1444,7 +1622,7 @@ private fun PlacedImageInteractiveOverlay(
                                         val baseSpan = max(60f, hypot(screenW, screenH) * 0.5f)
                                         val scaleFactor = (1f + diag / baseSpan).coerceIn(0.85f, 1.18f)
                                         val rotDelta = ((dragAmount.y * signX - dragAmount.x * signY) / baseSpan) * 14f
-                                        onTransform(Offset.Zero, scaleFactor / currentScale.let { 1f }, rotDelta)
+                                        onTransform(Offset.Zero, scaleFactor, rotDelta)
                                     }
                                 )
                             }
@@ -1458,25 +1636,33 @@ private fun PlacedImageInteractiveOverlay(
 @Composable
 private fun LassoSelectionDeleteBadge(
     boundsWorld: Rect,
+    viewportSize: IntSize,
     zoomScale: Float,
     panOffset: Offset,
     onDelete: () -> Unit
 ) {
-    val screenRight = boundsWorld.right * zoomScale + panOffset.x
-    val screenTop = boundsWorld.top * zoomScale + panOffset.y
+    val rawRight = boundsWorld.right * zoomScale + panOffset.x
+    val rawTop = boundsWorld.top * zoomScale + panOffset.y
+    if (!rawRight.isFinite() || !rawTop.isFinite()) return
+
     val density = LocalDensity.current
-    val badgeHalfPx = with(density) { 18.dp.toPx() }
+    val badgeSizePx = with(density) { 40.dp.toPx() }
+    val halfBadge = badgeSizePx * 0.5f
+
+    val maxX = if (viewportSize.width > 0) (viewportSize.width - badgeSizePx - 12f).coerceAtLeast(12f) else rawRight
+    val maxY = if (viewportSize.height > 0) (viewportSize.height - badgeSizePx - 24f).coerceAtLeast(12f) else rawTop
+    val minTopY = with(density) { 120.dp.toPx() }
+
+    val targetX = (rawRight - halfBadge).coerceIn(12f, max(12f, maxX))
+    val targetY = (rawTop - badgeSizePx * 1.15f).coerceIn(min(minTopY, maxY), max(12f, maxY))
 
     Box(
         modifier = Modifier
             .offset {
-                IntOffset(
-                    (screenRight - badgeHalfPx).roundToInt(),
-                    (screenTop - badgeHalfPx * 2.2f).roundToInt()
-                )
+                IntOffset(targetX.roundToInt(), targetY.roundToInt())
             }
             .testTag("delete_lasso_selection_button")
-            .size(36.dp)
+            .size(40.dp)
             .liquidGlass(shape = CircleShape)
             .clickable(onClick = onDelete),
         contentAlignment = Alignment.Center
@@ -1484,33 +1670,98 @@ private fun LassoSelectionDeleteBadge(
         SlateVectorIcon(
             icon = SlateIconType.TRASH,
             contentDescription = stringResource(R.string.delete_selection),
-            size = 18.dp,
+            size = 19.dp,
             tint = Color(0xFFE11D48)
         )
     }
 }
 
 /**
- * Editable, draggable, and scalable Text Box placed directly on the infinite canvas.
+ * Passive text node rendered inside [liquidGlassBackdropSource] with ZERO .liquidGlass modifiers.
+ * Reports exact rendered character world bounds so the Select tool splits/selects words accurately.
  */
 @Composable
-private fun CanvasTextBoxOverlay(
+private fun PassiveCanvasTextNode(
+    item: TextBoxItem,
+    worldShift: Offset,
+    zoomScale: Float,
+    panOffset: Offset,
+    reportLayout: Boolean,
+    onMeasuredWorldLayout: (TextWorldLayout) -> Unit
+) {
+    if (item.text.isEmpty()) return
+    val density = LocalDensity.current
+    val screenX = (item.x + worldShift.x) * zoomScale + panOffset.x
+    val screenY = (item.y + worldShift.y) * zoomScale + panOffset.y
+    if (!screenX.isFinite() || !screenY.isFinite()) return
+
+    val effectiveSp = (item.fontSize * item.scale * zoomScale).coerceIn(10f, 140f).sp
+    val textColor = Color(item.colorArgb.toInt())
+    val padLeftPx = with(density) { 10.dp.toPx() }
+    val padTopPx = with(density) { 6.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(screenX.roundToInt(), screenY.roundToInt()) }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = item.text,
+            style = TextStyle(
+                fontFamily = OutfitFontFamily,
+                fontSize = effectiveSp,
+                color = textColor,
+                lineHeight = effectiveSp * 1.3f
+            ),
+            modifier = Modifier.widthIn(max = 320.dp),
+            onTextLayout = { result ->
+                if (reportLayout) {
+                    val layout = buildTextWorldLayout(
+                        item = item,
+                        result = result,
+                        zoomScale = zoomScale,
+                        padLeftPx = padLeftPx,
+                        padTopPx = padTopPx
+                    )
+                    if (layout != null) {
+                        onMeasuredWorldLayout(layout)
+                    }
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Interactive overlay for editing, dragging, resizing, and deleting a [TextBoxItem].
+ * Lives OUTSIDE [liquidGlassBackdropSource] so its .liquidGlass buttons never recurse.
+ */
+@Composable
+private fun CanvasTextInteractiveOverlay(
     item: TextBoxItem,
     isSelected: Boolean,
     isEditing: Boolean,
-    interactive: Boolean = true,
+    interactive: Boolean,
     zoomScale: Float,
     panOffset: Offset,
     onSelect: (Boolean) -> Unit,
     onTextChange: (String) -> Unit,
     onStartTransform: () -> Unit,
     onTransform: (panWorld: Offset, scaleChange: Float) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onMeasuredWorldLayout: (TextWorldLayout) -> Unit
 ) {
+    if (!interactive && !isEditing) return
+
+    val density = LocalDensity.current
     val screenX = item.x * zoomScale + panOffset.x
     val screenY = item.y * zoomScale + panOffset.y
+    if (!screenX.isFinite() || !screenY.isFinite()) return
+
     val focusRequester = remember { FocusRequester() }
     val currentZoom by rememberUpdatedState(zoomScale)
+    val padLeftPx = with(density) { 10.dp.toPx() }
+    val padTopPx = with(density) { 6.dp.toPx() }
 
     LaunchedEffect(isEditing) {
         if (isEditing) {
@@ -1524,34 +1775,27 @@ private fun CanvasTextBoxOverlay(
     Box(
         modifier = Modifier
             .offset { IntOffset(screenX.roundToInt(), screenY.roundToInt()) }
-            .then(
-                if (interactive) {
-                    Modifier
-                        .pointerInput(item.id) {
-                            detectTapGestures(
-                                onTap = { onSelect(true) }
-                            )
+            .pointerInput(item.id) {
+                detectTapGestures(
+                    onTap = { onSelect(true) }
+                )
+            }
+            .pointerInput(item.id, isEditing) {
+                if (!isEditing) {
+                    var started = false
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        if (!started) {
+                            onStartTransform()
+                            started = true
                         }
-                        .pointerInput(item.id, isEditing) {
-                            if (!isEditing) {
-                                var started = false
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    if (!started) {
-                                        onStartTransform()
-                                        started = true
-                                    }
-                                    val deltaW = Offset(
-                                        pan.x / currentZoom.coerceAtLeast(0.1f),
-                                        pan.y / currentZoom.coerceAtLeast(0.1f)
-                                    )
-                                    onTransform(deltaW, zoom)
-                                }
-                            }
-                        }
-                } else {
-                    Modifier
+                        val deltaW = Offset(
+                            pan.x / currentZoom.coerceAtLeast(0.1f),
+                            pan.y / currentZoom.coerceAtLeast(0.1f)
+                        )
+                        onTransform(deltaW, zoom)
+                    }
                 }
-            )
+            }
     ) {
         Box(
             modifier = Modifier
@@ -1601,6 +1845,18 @@ private fun CanvasTextBoxOverlay(
                         color = textColor,
                         lineHeight = effectiveSp * 1.3f
                     ),
+                    onTextLayout = { result ->
+                        val layout = buildTextWorldLayout(
+                            item = item,
+                            result = result,
+                            zoomScale = zoomScale,
+                            padLeftPx = padLeftPx,
+                            padTopPx = padTopPx
+                        )
+                        if (layout != null) {
+                            onMeasuredWorldLayout(layout)
+                        }
+                    },
                     cursorBrush = SolidColor(textColor),
                     modifier = Modifier
                         .widthIn(min = 96.dp, max = 320.dp)
@@ -1621,14 +1877,16 @@ private fun CanvasTextBoxOverlay(
                     }
                 )
             } else {
+                // Invisible hit-box sizer matching the passive text rendered below
                 Text(
                     text = item.text,
                     style = TextStyle(
                         fontFamily = OutfitFontFamily,
                         fontSize = effectiveSp,
-                        color = textColor,
+                        color = Color.Transparent,
                         lineHeight = effectiveSp * 1.3f
-                    )
+                    ),
+                    modifier = Modifier.widthIn(max = 320.dp)
                 )
             }
         }
@@ -1677,6 +1935,51 @@ private fun CanvasTextBoxOverlay(
             )
         }
     }
+}
+
+private fun buildTextWorldLayout(
+    item: TextBoxItem,
+    result: TextLayoutResult,
+    zoomScale: Float,
+    padLeftPx: Float,
+    padTopPx: Float
+): TextWorldLayout? {
+    val len = item.text.length
+    if (len == 0) return null
+    val s = zoomScale.coerceAtLeast(0.05f)
+    val padLeftW = padLeftPx / s
+    val padTopW = padTopPx / s
+    val totalW = (result.size.width + padLeftPx * 2f) / s
+    val totalH = (result.size.height + padTopPx * 2f) / s
+
+    val charRects = ArrayList<Rect>(len)
+    for (idx in 0 until len) {
+        val b = try {
+            result.getBoundingBox(idx)
+        } catch (_: Throwable) {
+            Rect.Zero
+        }
+        charRects.add(
+            Rect(
+                left = item.x + padLeftW + b.left / s,
+                top = item.y + padTopW + b.top / s,
+                right = item.x + padLeftW + b.right / s,
+                bottom = item.y + padTopW + b.bottom / s
+            )
+        )
+    }
+
+    return TextWorldLayout(
+        text = item.text,
+        x = item.x,
+        y = item.y,
+        fontSize = item.fontSize,
+        scale = item.scale,
+        boxBoundsWorld = Rect(item.x, item.y, item.x + max(24f, totalW), item.y + max(20f, totalH)),
+        padLeftWorld = padLeftW,
+        padTopWorld = padTopW,
+        charBoundsWorld = charRects
+    )
 }
 
 private fun screenToWorld(screenPos: Offset, scale: Float, panOffset: Offset): Offset {
