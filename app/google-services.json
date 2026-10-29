@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "87091440161",
+    "project_id": "gen-lang-client-0247953787",
+    "storage_bucket": "gen-lang-client-0247953787.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:87091440161:android:ef9b3b0093cf01dcb29160",
+        "android_client_info": {
+          "package_name": "com.savindu.slate"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "87091440161-f8v28tlrjbutd3ni2rbpgt7p77a8ipa6.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.savindu.slate",
+            "certificate_hash": "3b6141747fb3948a4df4d62f3ebaa08de19020dd"
+          }
+        },
+        {
+          "client_id": "87091440161-bhe41g9jdgdlavl8eu71keg67gq6cuo7.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAZzvhJSr-09yHwYsdzKRbLLbr-r-4Jq1k"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "87091440161-bhe41g9jdgdlavl8eu71keg67gq6cuo7.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
