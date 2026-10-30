@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.SelectionMode
+import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.TextBoxItem
@@ -27,6 +28,7 @@ object CanvasSelectionHelper {
         val updatedTexts: List<TextBoxItem>,
         val selectedTextIds: Set<String>,
         val selectedImageIds: Set<String>,
+        val selectedShapeIds: Set<String> = emptySet(),
         val createdItemIds: Set<String>,
         val replacedItemIds: Set<String>,
         val selectionBoundsWorld: Rect?
@@ -34,7 +36,8 @@ object CanvasSelectionHelper {
         val hasSelection: Boolean
             get() = selectedStrokeIds.isNotEmpty() ||
                 selectedTextIds.isNotEmpty() ||
-                selectedImageIds.isNotEmpty()
+                selectedImageIds.isNotEmpty() ||
+                selectedShapeIds.isNotEmpty()
     }
 
     /**
@@ -105,6 +108,7 @@ object CanvasSelectionHelper {
         strokes: List<StrokeItem>,
         texts: List<TextBoxItem>,
         images: List<PlacedImageItem>,
+        shapes: List<ShapeItem> = emptyList(),
         selectionMode: SelectionMode = SelectionMode.FREEFORM,
         textLayouts: Map<String, TextWorldLayout> = emptyMap(),
         nowMs: Long = System.currentTimeMillis()
@@ -115,6 +119,7 @@ object CanvasSelectionHelper {
             updatedTexts = texts,
             selectedTextIds = emptySet(),
             selectedImageIds = emptySet(),
+            selectedShapeIds = emptySet(),
             createdItemIds = emptySet(),
             replacedItemIds = emptySet(),
             selectionBoundsWorld = null
@@ -288,6 +293,18 @@ object CanvasSelectionHelper {
             }
         }
 
+        // 4. Select ShapeItems whose center or >= 2 corners/overlap fall inside the selection region
+        val selectedShapeIds = LinkedHashSet<String>()
+        for (shape in shapes) {
+            val sb = shape.bounds()
+            if (!sb.overlaps(selectionRect)) continue
+            val cornersIn = listOf(sb.topLeft, sb.topRight, sb.bottomLeft, sb.bottomRight)
+                .count { testInside(it) }
+            if (testInside(sb.center) || cornersIn >= 2 || (isRectMode && selectionRect.overlaps(sb))) {
+                selectedShapeIds.add(shape.id)
+            }
+        }
+
         val combinedBounds = computeSelectionBounds(
             strokes = outStrokes,
             selectedStrokeIds = selectedStrokeIds,
@@ -295,6 +312,8 @@ object CanvasSelectionHelper {
             selectedTextIds = selectedTextIds,
             images = images,
             selectedImageIds = selectedImageIds,
+            shapes = shapes,
+            selectedShapeIds = selectedShapeIds,
             textLayouts = textLayouts
         )
 
@@ -304,6 +323,7 @@ object CanvasSelectionHelper {
             updatedTexts = outTexts,
             selectedTextIds = selectedTextIds,
             selectedImageIds = selectedImageIds,
+            selectedShapeIds = selectedShapeIds,
             createdItemIds = createdIds,
             replacedItemIds = replacedIds,
             selectionBoundsWorld = combinedBounds
@@ -311,7 +331,7 @@ object CanvasSelectionHelper {
     }
 
     /**
-     * Computes the world-space bounding rectangle around all currently selected strokes, texts, and images.
+     * Computes the world-space bounding rectangle around all currently selected strokes, texts, images, and shapes.
      */
     fun computeSelectionBounds(
         strokes: List<StrokeItem>,
@@ -320,6 +340,8 @@ object CanvasSelectionHelper {
         selectedTextIds: Set<String>,
         images: List<PlacedImageItem>,
         selectedImageIds: Set<String>,
+        shapes: List<ShapeItem> = emptyList(),
+        selectedShapeIds: Set<String> = emptySet(),
         textLayouts: Map<String, TextWorldLayout> = emptyMap()
     ): Rect? {
         var minX = Float.POSITIVE_INFINITY
@@ -356,6 +378,18 @@ object CanvasSelectionHelper {
             for (img in images) {
                 if (img.id in selectedImageIds) {
                     val b = img.bounds()
+                    minX = min(minX, b.left)
+                    minY = min(minY, b.top)
+                    maxX = max(maxX, b.right)
+                    maxY = max(maxY, b.bottom)
+                    any = true
+                }
+            }
+        }
+        if (selectedShapeIds.isNotEmpty()) {
+            for (sh in shapes) {
+                if (sh.id in selectedShapeIds) {
+                    val b = sh.bounds()
                     minX = min(minX, b.left)
                     minY = min(minY, b.top)
                     maxX = max(maxX, b.right)

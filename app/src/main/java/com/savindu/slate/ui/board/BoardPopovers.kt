@@ -61,6 +61,7 @@ import com.example.R
 import com.savindu.slate.model.DefaultColorSwatches
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.SelectionMode
+import com.savindu.slate.model.ShapeKind
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
 import com.savindu.slate.ui.components.GlassCapsule
@@ -493,6 +494,178 @@ fun TextSettingsGlassPopover(
         AnimatedVisibility(visible = showCustom) {
             CustomHueSpectrumBar(
                 currentColorArgb = textColorArgb,
+                onColorPicked = onColorChange
+            )
+        }
+    }
+}
+
+/**
+ * Shapes Tool Liquid Glass Popover:
+ * - Shape kind selector row (Rounded, Rectangle, Circle, Diamond, Triangle)
+ * - Stroke width slider, Fill opacity slider, Text size slider
+ * - Color swatches + custom HSV spectrum picker
+ */
+@Composable
+fun ShapeSettingsGlassPopover(
+    selectedKind: ShapeKind,
+    colorArgb: Long,
+    strokeWidth: Float,
+    fillAlpha: Float,
+    fontSize: Float,
+    onKindChange: (ShapeKind) -> Unit,
+    onColorChange: (Long) -> Unit,
+    onStrokeWidthChange: (Float) -> Unit,
+    onFillAlphaChange: (Float) -> Unit,
+    onFontSizeChange: (Float) -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    var showCustom by remember { mutableStateOf(false) }
+
+    val shapeOptions = listOf(
+        Triple(ShapeKind.ROUNDED_RECT, SlateIconType.SHAPE_ROUNDED, R.string.shape_rounded_rect),
+        Triple(ShapeKind.RECTANGLE, SlateIconType.SHAPE_RECT, R.string.shape_rectangle),
+        Triple(ShapeKind.CIRCLE, SlateIconType.SHAPE_CIRCLE, R.string.shape_circle),
+        Triple(ShapeKind.DIAMOND, SlateIconType.SHAPE_DIAMOND, R.string.shape_diamond),
+        Triple(ShapeKind.TRIANGLE, SlateIconType.SHAPE_TRIANGLE, R.string.shape_triangle)
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Shape Kind Capsule Selector
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.14f))
+                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            shapeOptions.forEach { (kind, icon, labelRes) ->
+                val isSelected = selectedKind == kind
+                val label = stringResource(labelRes)
+                Box(
+                    modifier = Modifier
+                        .testTag("shape_kind_${kind.name}")
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) palette.glassBubbleActive else Color.Transparent)
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(
+                                    width = 1.dp,
+                                    brush = Brush.linearGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.78f),
+                                            Color.White.copy(alpha = 0.18f)
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable { onKindChange(kind) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    SlateVectorIcon(
+                        icon = icon,
+                        contentDescription = label,
+                        size = 22.dp,
+                        tint = if (isSelected) palette.textPrimary else palette.iconTint.copy(alpha = 0.76f),
+                        strokeWidthDp = if (isSelected) 1.95.dp else 1.65.dp
+                    )
+                }
+            }
+        }
+
+        // Stroke Width Slider
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.label_size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary
+                )
+                Text(
+                    text = "${strokeWidth.roundToInt()} px",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textPrimary
+                )
+            }
+            GlassSlider(
+                value = strokeWidth,
+                onValueChange = onStrokeWidthChange,
+                valueRange = 1.5f..14f,
+                testTag = "shape_stroke_slider"
+            )
+        }
+
+        // Fill Opacity Slider
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.shape_fill),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary
+                )
+                Text(
+                    text = "${(fillAlpha * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textPrimary
+                )
+            }
+            GlassSlider(
+                value = fillAlpha,
+                onValueChange = onFillAlphaChange,
+                valueRange = 0f..0.55f,
+                testTag = "shape_fill_slider"
+            )
+        }
+
+        // Shape Text Size Slider
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.tool_text),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary
+                )
+                Text(
+                    text = "${fontSize.roundToInt()} pt",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textPrimary
+                )
+            }
+            GlassSlider(
+                value = fontSize,
+                onValueChange = onFontSizeChange,
+                valueRange = 12f..44f,
+                testTag = "shape_font_size_slider"
+            )
+        }
+
+        ColorDotsRow(
+            selectedColorArgb = colorArgb,
+            showCustom = showCustom,
+            onSelectColor = onColorChange,
+            onToggleCustom = { showCustom = !showCustom }
+        )
+
+        AnimatedVisibility(visible = showCustom) {
+            CustomHueSpectrumBar(
+                currentColorArgb = colorArgb,
                 onColorPicked = onColorChange
             )
         }

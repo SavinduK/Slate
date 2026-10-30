@@ -430,4 +430,238 @@ class ExampleRobolectricTest {
         assertEquals("System", detachedWord.text)
         assertEquals("Design", keptWord.text)
     }
+
+    @Test
+    fun `folder explorer supports creating nested folders moving slates and cycle safe folder moves`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SlateRepository(context)
+
+        val workFolder = repo.createFolder("Work", parentId = null)
+        val designSubfolder = repo.createFolder("UI Explorations", parentId = workFolder.id)
+        val archiveFolder = repo.createFolder("Archive", parentId = null)
+
+        val rootSlate = repo.createNewSlate("Root Sketch", folderId = null)
+        val workSlate = repo.createNewSlate("Sprint Architecture", folderId = workFolder.id)
+
+        val allFolders = repo.listFolders()
+        val allSlates = repo.listSlates()
+
+        val rootUi = com.savindu.slate.viewmodel.HomeUiState(
+            slates = allSlates,
+            folders = allFolders,
+            currentFolderId = null
+        )
+        assertTrue(rootUi.visibleFolders.any { it.id == workFolder.id })
+        assertTrue(rootUi.visibleSlates.any { it.id == rootSlate.id })
+        assertFalse(rootUi.visibleSlates.any { it.id == workSlate.id })
+
+        // Navigating into Work -> UI Explorations updates breadcrumbs and visible items
+        val nestedUi = rootUi.copy(currentFolderId = designSubfolder.id)
+        assertEquals(listOf(workFolder.id, designSubfolder.id), nestedUi.breadcrumbPath().map { it.id })
+
+        // Move rootSlate into UI Explorations subfolder and verify V3 binary persistence
+        assertTrue(repo.moveSlateToFolder(rootSlate.id, designSubfolder.id))
+        val reloadedSlate = repo.loadSlate(rootSlate.id)
+        assertNotNull(reloadedSlate)
+        assertEquals(designSubfolder.id, reloadedSlate!!.folderId)
+
+        // Prevent moving Work folder into its own descendant UI Explorations
+        assertFalse(repo.moveFolder(workFolder.id, designSubfolder.id))
+        assertFalse(repo.moveFolder(workFolder.id, workFolder.id))
+
+        // Allow moving Archive folder into Work folder
+        assertTrue(repo.moveFolder(archiveFolder.id, workFolder.id))
+        val movedArchive = repo.listFolders().first { it.id == archiveFolder.id }
+        assertEquals(workFolder.id, movedArchive.parentId)
+
+        // Deleting UI Explorations re-parents rootSlate safely up into Work folder
+        repo.deleteFolder(designSubfolder.id)
+        val reparentedSlate = repo.loadSlate(rootSlate.id)
+        assertEquals(workFolder.id, reparentedSlate?.folderId)
+    }
+
+    @Test
+    fun `hold on drawing space pastes system clipboard text and copied board selections at target world point`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+
+        // 1. Put plain text onto Android ClipboardManager and paste at (320, 440)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("test", "Pasted from Hold"))
+        val targetA = androidx.compose.ui.geometry.Offset(320f, 440f)
+        vm.pasteAtWorldPosition(app, targetA, "Nothing to paste")
+
+        val pastedNote = vm.boardState.value.texts.firstOrNull { it.text == "Pasted from Hold" }
+        assertNotNull(pastedNote)
+        assertEquals(320f - 36f, pastedNote!!.x, 0.5f)
+
+        // 2. Draw a stroke, select it via Rectangle Select, Copy, and Paste at a new world point (700, 600)
+        vm.onToolTapped(ToolType.PEN)
+        vm.commitStroke(
+            listOf(
+                StrokePoint(50f, 60f, 0.8f),
+                StrokePoint(90f, 80f, 0.8f),
+                StrokePoint(130f, 100f, 0.8f)
+            )
+        )
+        assertEquals(1, vm.boardState.value.strokes.size)
+
+        vm.onToolTapped(ToolType.SELECT)
+        vm.setSelectionMode(com.savindu.slate.model.SelectionMode.RECTANGLE)
+        vm.commitLassoSelection(
+            listOf(
+                androidx.compose.ui.geometry.Offset(30f, 40f),
+                androidx.compose.ui.geometry.Offset(150f, 120f)
+            )
+        )
+        assertTrue(vm.boardState.value.hasCopyableSelection)
+
+        vm.copyCurrentSelection(app, "Copied")
+        val targetB = androidx.compose.ui.geometry.Offset(700f, 600f)
+        vm.pasteAtWorldPosition(app, targetB, "Nothing to paste")
+
+        assertEquals(2, vm.boardState.value.strokes.size)
+        val duplicatedStroke = vm.boardState.value.strokes.last()
+        val dupCenter = duplicatedStroke.bounds().center
+        assertEquals(700f, dupCenter.x, 2f)
+        assertEquals(600f, dupCenter.y, 2f)
+    }
+
+    @Test
+    fun `shapes hold editable text persist in v4 format merge via crdt and zoom indicator resets around center`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+
+        // 1. Activate Shapes tool, open popover on second tap, configure Diamond shape
+        vm.onToolTapped(ToolType.SHAPE)
+        assertEquals(ToolType.SHAPE, vm.boardState.value.activeTool)
+        vm.onToolTapped(ToolType.SHAPE)
+        assertEquals(com.savindu.slate.viewmodel.ActivePopover.SHAPE, vm.boardState.value.activePopover)
+
+        vm.updateShapeSettings(
+            kind = com.savindu.slate.model.ShapeKind.DIAMOND,
+            color = 0xFF2563EBL,
+            strokeWidth = 4f,
+            fillAlpha = 0.14f,
+            fontSize = 22f
+        )
+
+        // 2. Drag to create a shape and type text inside its internal text field
+        vm.placeOrCreateShape(
+            startWorld = androidx.compose.ui.geometry.Offset(100f, 120f),
+            endWorld = androidx.compose.ui.geometry.Offset(340f, 280f)
+        )
+        assertEquals(1, vm.boardState.value.shapes.size)
+        val createdShape = vm.boardState.value.shapes.single()
+        assertEquals(createdShape.id, vm.boardState.value.editingShapeId)
+        assertEquals(com.savindu.slate.model.ShapeKind.DIAMOND, createdShape.kind)
+        assertEquals(240f, createdShape.width, 0.1f)
+        assertEquals(160f, createdShape.height, 0.1f)
+
+        vm.updateShapeText(createdShape.id, "Decision Node")
+        assertEquals("Decision Node", vm.boardState.value.shapes.single().text)
+
+        // 3. Persist in V4 binary format and reload with text intact
+        val doc = repo.createNewSlate("Flowchart Board")
+        val savedDoc = repo.saveSlate(
+            doc.copy(shapes = vm.boardState.value.shapes),
+            isDarkCanvas = false
+        )
+        val reloaded = repo.loadSlate(savedDoc.id)
+        assertNotNull(reloaded)
+        assertEquals(1, reloaded!!.shapes.size)
+        val reloadedShape = reloaded.shapes.single()
+        assertEquals(com.savindu.slate.model.ShapeKind.DIAMOND, reloadedShape.kind)
+        assertEquals("Decision Node", reloadedShape.text)
+        assertEquals(0xFF2563EBL, reloadedShape.strokeColorArgb)
+
+        // 4. Verify CRDT LWW merge preserves newer shape text & resized dimensions
+        val remoteUpdatedShape = reloadedShape.copy(
+            text = "Approved Node",
+            width = 300f,
+            updatedAt = reloadedShape.updatedAt + 5_000L
+        )
+        val merged = SlateCrdtMerger.mergeDocuments(
+            reloaded,
+            reloaded.copy(shapes = listOf(remoteUpdatedShape), version = reloaded.version + 1)
+        )
+        assertEquals("Approved Node", merged.shapes.single().text)
+        assertEquals(300f, merged.shapes.single().width, 0.1f)
+
+        // 5. Verify Zoom Level Indicator math & resetZoomToDefault preserves world point at viewport center
+        val screenCenter = androidx.compose.ui.geometry.Offset(540f, 960f)
+        vm.updateViewport(scale = 2.25f, offset = androidx.compose.ui.geometry.Offset(-210f, -340f))
+        assertEquals(225, kotlin.math.round(vm.boardState.value.zoomScale * 100f).toInt())
+
+        val worldBeforeReset = androidx.compose.ui.geometry.Offset(
+            (screenCenter.x - vm.boardState.value.panOffset.x) / vm.boardState.value.zoomScale,
+            (screenCenter.y - vm.boardState.value.panOffset.y) / vm.boardState.value.zoomScale
+        )
+        vm.resetZoomToDefault(screenCenter)
+        assertEquals(1.0f, vm.boardState.value.zoomScale, 0.001f)
+        val worldAfterReset = androidx.compose.ui.geometry.Offset(
+            (screenCenter.x - vm.boardState.value.panOffset.x) / vm.boardState.value.zoomScale,
+            (screenCenter.y - vm.boardState.value.panOffset.y) / vm.boardState.value.zoomScale
+        )
+        assertEquals(worldBeforeReset.x, worldAfterReset.x, 0.05f)
+        assertEquals(worldBeforeReset.y, worldAfterReset.y, 0.05f)
+    }
+
+    @Test
+    fun `horizontal folder drawer builds expandable tree and filters all slates unfiled and nested folders`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SlateRepository(context)
+
+        val clinical = repo.createFolder("clinical", parentId = null)
+        val icu = repo.createFolder("ICU", parentId = clinical.id)
+        val ivog = repo.createFolder("IVOG", parentId = clinical.id)
+        val appliedSci = repo.createFolder("applied science", parentId = null)
+        val anatomy = repo.createFolder("Anatomy", parentId = appliedSci.id)
+
+        val unfiledSlate = repo.createNewSlate("Quick Scratch", folderId = null)
+        val icuSlate = repo.createNewSlate("Handwritten note 29/10", folderId = icu.id)
+        val ivogSlate = repo.createNewSlate("OBGYN Ward", folderId = ivog.id)
+        val anatomySlate = repo.createNewSlate("Thorax", folderId = anatomy.id)
+
+        val folders = repo.listFolders()
+        val slates = repo.listSlates()
+
+        // 1. Expand "clinical" while keeping "applied science" collapsed in drawer tree
+        val treeNodes = com.savindu.slate.ui.home.buildDrawerFolderTree(
+            allFolders = folders,
+            expandedIds = setOf(clinical.id)
+        )
+        assertEquals(
+            listOf("applied science", "clinical", "ICU", "IVOG"),
+            treeNodes.map { it.folder.name }
+        )
+        val appliedNode = treeNodes.first { it.folder.id == appliedSci.id }
+        assertTrue(appliedNode.hasChildren)
+        assertFalse(appliedNode.isExpanded)
+
+        val icuNode = treeNodes.first { it.folder.id == icu.id }
+        assertEquals(1, icuNode.depth)
+        assertFalse(icuNode.hasChildren)
+
+        // 2. Verify All Slates (default), Unfiled, and specific Folder views + subtree counts
+        val allSlatesUi = com.savindu.slate.viewmodel.HomeUiState(
+            slates = slates,
+            folders = folders,
+            currentFolderId = null,
+            showUnfiledOnly = false
+        )
+        assertEquals(4, allSlatesUi.displayedSlates.size)
+        assertEquals(1, allSlatesUi.unfiledSlateCount)
+        assertEquals(2, allSlatesUi.countSlatesInFolderTree(clinical.id))
+        assertEquals(1, allSlatesUi.countSlatesInFolderTree(icu.id))
+        assertEquals(1, allSlatesUi.countSlatesInFolderTree(appliedSci.id))
+
+        val unfiledUi = allSlatesUi.copy(showUnfiledOnly = true)
+        assertEquals(listOf(unfiledSlate.id), unfiledUi.displayedSlates.map { it.id })
+
+        val icuUi = allSlatesUi.copy(currentFolderId = icu.id, showUnfiledOnly = false)
+        assertEquals(listOf(icuSlate.id), icuUi.displayedSlates.map { it.id })
+        assertEquals(listOf("clinical", "ICU"), icuUi.breadcrumbPath().map { it.name })
+    }
 }

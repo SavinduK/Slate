@@ -2,6 +2,7 @@ package com.savindu.slate.ui.home
 
 import android.graphics.Bitmap
 import android.text.format.DateUtils
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -101,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.savindu.slate.data.SlateRepository
+import com.savindu.slate.model.SlateFolder
 import com.savindu.slate.model.SlateSummary
 import com.savindu.slate.model.SyncStatus
 import com.savindu.slate.ui.components.DriveSettingsGlassSection
@@ -129,6 +131,14 @@ fun HomeScreen(
     onOpenSlate: (String) -> Unit,
     onRenameSlate: (String, String) -> Unit,
     onDeleteSlate: (String) -> Unit,
+    onOpenFolder: (String?) -> Unit,
+    onOpenUnfiledSlates: () -> Unit = {},
+    onNavigateUpFolder: () -> Unit,
+    onCreateFolder: (String, String?, ((SlateFolder) -> Unit)?) -> Unit,
+    onRenameFolder: (String, String) -> Unit,
+    onMoveFolder: (String, String?) -> Unit,
+    onDeleteFolder: (String) -> Unit,
+    onMoveSlateToFolder: (String, String?) -> Unit,
     onToggleDarkMode: () -> Unit,
     onToggleHandDraw: () -> Unit,
     onSignInDrive: () -> Unit,
@@ -139,9 +149,45 @@ fun HomeScreen(
     val density = LocalDensity.current
     val backdropState = rememberLiquidGlassBackdrop()
 
+    var isFolderDrawerOpen by remember { mutableStateOf(false) }
     var showSettingsDropdown by remember { mutableStateOf(false) }
     var contextMenuSlate by remember { mutableStateOf<SlateSummary?>(null) }
     var renameDialogSlate by remember { mutableStateOf<SlateSummary?>(null) }
+    var moveDialogSlate by remember { mutableStateOf<SlateSummary?>(null) }
+
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var createFolderParentId by remember { mutableStateOf<String?>(null) }
+    var showManageFoldersDialog by remember { mutableStateOf(false) }
+    var contextMenuFolder by remember { mutableStateOf<SlateFolder?>(null) }
+    var renameDialogFolder by remember { mutableStateOf<SlateFolder?>(null) }
+    var moveDialogFolder by remember { mutableStateOf<SlateFolder?>(null) }
+
+    val hasModalOverlay = isFolderDrawerOpen ||
+        showSettingsDropdown ||
+        contextMenuSlate != null ||
+        renameDialogSlate != null ||
+        moveDialogSlate != null ||
+        showCreateFolderDialog ||
+        showManageFoldersDialog ||
+        contextMenuFolder != null ||
+        renameDialogFolder != null ||
+        moveDialogFolder != null
+
+    BackHandler(enabled = hasModalOverlay || uiState.currentFolderId != null || uiState.showUnfiledOnly) {
+        when {
+            moveDialogSlate != null -> moveDialogSlate = null
+            moveDialogFolder != null -> moveDialogFolder = null
+            renameDialogSlate != null -> renameDialogSlate = null
+            renameDialogFolder != null -> renameDialogFolder = null
+            showCreateFolderDialog -> showCreateFolderDialog = false
+            contextMenuSlate != null -> contextMenuSlate = null
+            contextMenuFolder != null -> contextMenuFolder = null
+            showManageFoldersDialog -> showManageFoldersDialog = false
+            showSettingsDropdown -> showSettingsDropdown = false
+            isFolderDrawerOpen -> isFolderDrawerOpen = false
+            uiState.currentFolderId != null || uiState.showUnfiledOnly -> onNavigateUpFolder()
+        }
+    }
 
     // Trigger Drive & local slate reconciliation whenever HomeScreen enters/returns to foreground
     LaunchedEffect(Unit) {
@@ -256,24 +302,56 @@ fun HomeScreen(
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
                 ) {
-                    // Header: Large light-weight "Slates" title + Top-Right Settings Button
+                    val breadcrumbs = remember(uiState.folders, uiState.currentFolderId) {
+                        uiState.breadcrumbPath()
+                    }
+                    val displayedSlates = remember(
+                        uiState.slates,
+                        uiState.currentFolderId,
+                        uiState.showUnfiledOnly
+                    ) {
+                        uiState.displayedSlates
+                    }
+
+                    // Header: Three-line Drawer Menu Button + "Slates" Title + Settings Button
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = stringResource(R.string.home_title),
-                            style = MaterialTheme.typography.displayLarge.copy(
-                                fontWeight = FontWeight.Light,
-                                fontSize = headerFontSize
-                            ),
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            modifier = Modifier.testTag("home_title_text")
-                        )
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            GlassCircleButton(
+                                icon = SlateIconType.MENU,
+                                contentDescription = stringResource(R.string.action_open_drawer),
+                                onClick = {
+                                    showSettingsDropdown = false
+                                    isFolderDrawerOpen = true
+                                },
+                                size = 56.dp,
+                                iconSize = 28.dp,
+                                active = isFolderDrawerOpen,
+                                testTagName = "home_drawer_menu_button"
+                            )
+
+                            Spacer(modifier = Modifier.width(14.dp))
+
+                            Text(
+                                text = stringResource(R.string.home_title),
+                                style = MaterialTheme.typography.displayLarge.copy(
+                                    fontWeight = FontWeight.Light,
+                                    fontSize = headerFontSize
+                                ),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("home_title_text")
+                            )
+                        }
 
                         Spacer(modifier = Modifier.width(8.dp))
 
@@ -288,6 +366,15 @@ fun HomeScreen(
                         )
                     }
 
+                    // Breadcrumb capsule below header when viewing a folder (Home > parent > Current Folder)
+                    FolderBreadcrumbGlassBar(
+                        breadcrumbs = breadcrumbs,
+                        currentFolderId = uiState.currentFolderId,
+                        onSelectAllSlates = { onOpenFolder(null) },
+                        onSelectFolder = { folderId -> onOpenFolder(folderId) },
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
+                    )
+
                     // Pull-to-Refresh Container wrapping Empty State & Grid
                     Box(
                         modifier = Modifier
@@ -297,8 +384,9 @@ fun HomeScreen(
                     ) {
                         val contentOffsetY = (animatedPullPx * 0.55f).roundToInt()
 
-                        if (!uiState.isLoading && uiState.slates.isEmpty()) {
+                        if (!uiState.isLoading && displayedSlates.isEmpty()) {
                             EmptySlatesView(
+                                isInsideFolder = uiState.currentFolderId != null || uiState.showUnfiledOnly,
                                 onCreateFirst = onCreateNew,
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -322,7 +410,7 @@ fun HomeScreen(
                                     .testTag("slates_grid")
                             ) {
                                 items(
-                                    items = uiState.slates,
+                                    items = displayedSlates,
                                     key = { it.id }
                                 ) { slate ->
                                     SlateGridGlassCard(
@@ -618,6 +706,17 @@ fun HomeScreen(
                             )
 
                             GlassContextActionPill(
+                                icon = SlateIconType.FOLDER_MOVE,
+                                label = stringResource(R.string.move_to_folder),
+                                tint = palette.textPrimary,
+                                testTag = "context_move_folder_button",
+                                onClick = {
+                                    contextMenuSlate = null
+                                    moveDialogSlate = targetSlate
+                                }
+                            )
+
+                            GlassContextActionPill(
                                 icon = SlateIconType.EDIT,
                                 label = stringResource(R.string.rename_slate),
                                 tint = palette.textPrimary,
@@ -643,6 +742,173 @@ fun HomeScreen(
                     }
                 }
             }
+
+            // 4a. Slide-Out Left Horizontal Liquid Glass Folder Drawer
+            val drawerBreadcrumbs = remember(uiState.folders, uiState.currentFolderId) {
+                uiState.breadcrumbPath()
+            }
+            FolderNavigationGlassDrawer(
+                visible = isFolderDrawerOpen,
+                allFolders = uiState.folders,
+                breadcrumbs = drawerBreadcrumbs,
+                currentFolderId = uiState.currentFolderId,
+                showUnfiledOnly = uiState.showUnfiledOnly,
+                totalSlateCount = uiState.slates.size,
+                unfiledSlateCount = uiState.unfiledSlateCount,
+                countSlatesInFolder = { folderId -> uiState.countSlatesInFolderTree(folderId) },
+                onDismiss = { isFolderDrawerOpen = false },
+                onSelectAllSlates = { onOpenFolder(null) },
+                onSelectUnfiledSlates = onOpenUnfiledSlates,
+                onSelectFolder = { folderId -> onOpenFolder(folderId) },
+                onFolderLongPress = { folder -> contextMenuFolder = folder },
+                onCreateRootFolderClick = {
+                    createFolderParentId = null
+                    showCreateFolderDialog = true
+                },
+                onManageFoldersClick = {
+                    showManageFoldersDialog = true
+                }
+            )
+
+            // 4b. Manage Folders Sheet, Folder Context Menu, Create/Rename Folder Dialogs & Move-to-Folder Dialogs
+            ManageFoldersGlassDialog(
+                visible = showManageFoldersDialog,
+                allFolders = uiState.folders,
+                onDismiss = { showManageFoldersDialog = false },
+                onCreateRootFolder = {
+                    createFolderParentId = null
+                    showCreateFolderDialog = true
+                },
+                onCreateSubfolder = { parentFolder ->
+                    createFolderParentId = parentFolder.id
+                    showCreateFolderDialog = true
+                },
+                onRenameFolder = { folder ->
+                    renameDialogFolder = folder
+                },
+                onMoveFolder = { folder ->
+                    moveDialogFolder = folder
+                },
+                onDeleteFolder = { folder ->
+                    onDeleteFolder(folder.id)
+                }
+            )
+
+            FolderNameGlassDialog(
+                visible = showCreateFolderDialog,
+                title = stringResource(
+                    if (createFolderParentId != null) R.string.create_subfolder_title
+                    else R.string.create_folder_title
+                ),
+                initialName = "",
+                confirmLabel = stringResource(R.string.create_action),
+                inputTestTag = "create_folder_input",
+                confirmTestTag = "create_folder_confirm_button",
+                onDismiss = {
+                    showCreateFolderDialog = false
+                    createFolderParentId = null
+                },
+                onConfirm = { folderName ->
+                    val targetParent = createFolderParentId
+                    showCreateFolderDialog = false
+                    createFolderParentId = null
+                    onCreateFolder(folderName, targetParent, null)
+                }
+            )
+
+            FolderNameGlassDialog(
+                visible = renameDialogFolder != null,
+                title = stringResource(R.string.rename_folder),
+                initialName = renameDialogFolder?.name.orEmpty(),
+                confirmLabel = stringResource(R.string.save),
+                inputTestTag = "rename_folder_input",
+                confirmTestTag = "rename_folder_confirm_button",
+                onDismiss = { renameDialogFolder = null },
+                onConfirm = { newName ->
+                    val target = renameDialogFolder
+                    renameDialogFolder = null
+                    if (target != null) {
+                        onRenameFolder(target.id, newName)
+                    }
+                }
+            )
+
+            FolderContextGlassDialog(
+                folder = contextMenuFolder,
+                onDismiss = { contextMenuFolder = null },
+                onOpen = { folder ->
+                    contextMenuFolder = null
+                    isFolderDrawerOpen = false
+                    onOpenFolder(folder.id)
+                },
+                onCreateSubfolder = { folder ->
+                    contextMenuFolder = null
+                    createFolderParentId = folder.id
+                    showCreateFolderDialog = true
+                },
+                onMove = { folder ->
+                    contextMenuFolder = null
+                    moveDialogFolder = folder
+                },
+                onRename = { folder ->
+                    contextMenuFolder = null
+                    renameDialogFolder = folder
+                },
+                onDelete = { folder ->
+                    contextMenuFolder = null
+                    onDeleteFolder(folder.id)
+                }
+            )
+
+            MoveToFolderGlassDialog(
+                visible = moveDialogSlate != null,
+                itemTitle = moveDialogSlate?.title.orEmpty(),
+                allFolders = uiState.folders,
+                currentAssignedFolderId = moveDialogSlate?.folderId,
+                excludedSubtreeRootFolderId = null,
+                onDismiss = { moveDialogSlate = null },
+                onSelectDestination = { targetFolderId ->
+                    val slate = moveDialogSlate
+                    moveDialogSlate = null
+                    if (slate != null) {
+                        onMoveSlateToFolder(slate.id, targetFolderId)
+                    }
+                },
+                onCreateAndMoveToFolder = { newFolderName, parentFolderId ->
+                    val slate = moveDialogSlate
+                    moveDialogSlate = null
+                    if (slate != null) {
+                        onCreateFolder(newFolderName, parentFolderId ?: uiState.currentFolderId) { createdFolder ->
+                            onMoveSlateToFolder(slate.id, createdFolder.id)
+                        }
+                    }
+                }
+            )
+
+            MoveToFolderGlassDialog(
+                visible = moveDialogFolder != null,
+                itemTitle = moveDialogFolder?.name.orEmpty(),
+                allFolders = uiState.folders,
+                currentAssignedFolderId = moveDialogFolder?.parentId,
+                excludedSubtreeRootFolderId = moveDialogFolder?.id,
+                onDismiss = { moveDialogFolder = null },
+                onSelectDestination = { targetParentId ->
+                    val folder = moveDialogFolder
+                    moveDialogFolder = null
+                    if (folder != null) {
+                        onMoveFolder(folder.id, targetParentId)
+                    }
+                },
+                onCreateAndMoveToFolder = { newFolderName, parentFolderId ->
+                    val folder = moveDialogFolder
+                    moveDialogFolder = null
+                    if (folder != null) {
+                        onCreateFolder(newFolderName, parentFolderId) { createdFolder ->
+                            onMoveFolder(folder.id, createdFolder.id)
+                        }
+                    }
+                }
+            )
 
             // 5. Rename Glass Popover Dialog
             AnimatedVisibility(
@@ -935,6 +1201,7 @@ private fun SlateGridGlassCard(
 
 @Composable
 private fun EmptySlatesView(
+    isInsideFolder: Boolean = false,
     onCreateFirst: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -975,32 +1242,41 @@ private fun EmptySlatesView(
                     .liquidGlass(shape = RoundedCornerShape(28.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.size(72.dp, 52.dp)) {
-                    val curve = Path().apply {
-                        moveTo(size.width * 0.10f, size.height * 0.76f)
-                        quadraticTo(
-                            size.width * 0.35f,
-                            size.height * 0.12f,
-                            size.width * 0.58f,
-                            size.height * 0.55f
+                if (isInsideFolder) {
+                    SlateVectorIcon(
+                        icon = SlateIconType.FOLDER_PLUS,
+                        contentDescription = null,
+                        size = 44.dp,
+                        tint = palette.iconTint
+                    )
+                } else {
+                    Canvas(modifier = Modifier.size(72.dp, 52.dp)) {
+                        val curve = Path().apply {
+                            moveTo(size.width * 0.10f, size.height * 0.76f)
+                            quadraticTo(
+                                size.width * 0.35f,
+                                size.height * 0.12f,
+                                size.width * 0.58f,
+                                size.height * 0.55f
+                            )
+                            quadraticTo(
+                                size.width * 0.76f,
+                                size.height * 0.88f,
+                                size.width * 0.92f,
+                                size.height * 0.24f
+                            )
+                        }
+                        drawPath(
+                            path = curve,
+                            color = palette.iconTint,
+                            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
                         )
-                        quadraticTo(
-                            size.width * 0.76f,
-                            size.height * 0.88f,
-                            size.width * 0.92f,
-                            size.height * 0.24f
+                        drawCircle(
+                            color = palette.accentGlow,
+                            radius = 4.2.dp.toPx(),
+                            center = Offset(size.width * 0.92f, size.height * 0.24f)
                         )
                     }
-                    drawPath(
-                        path = curve,
-                        color = palette.iconTint,
-                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                    drawCircle(
-                        color = palette.accentGlow,
-                        radius = 4.2.dp.toPx(),
-                        center = Offset(size.width * 0.92f, size.height * 0.24f)
-                    )
                 }
             }
         }
@@ -1008,7 +1284,9 @@ private fun EmptySlatesView(
         Spacer(modifier = Modifier.height(20.dp))
 
         Text(
-            text = stringResource(R.string.empty_state_title),
+            text = stringResource(
+                if (isInsideFolder) R.string.empty_folder_title else R.string.empty_state_title
+            ),
             style = MaterialTheme.typography.headlineMedium,
             color = palette.textPrimary,
             textAlign = TextAlign.Center
@@ -1017,7 +1295,9 @@ private fun EmptySlatesView(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = stringResource(R.string.empty_state_subtitle),
+            text = stringResource(
+                if (isInsideFolder) R.string.empty_folder_subtitle else R.string.empty_state_subtitle
+            ),
             style = MaterialTheme.typography.bodyLarge,
             color = palette.textSecondary,
             textAlign = TextAlign.Center,

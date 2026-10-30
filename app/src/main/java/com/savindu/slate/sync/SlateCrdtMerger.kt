@@ -1,6 +1,7 @@
 package com.savindu.slate.sync
 
 import com.savindu.slate.model.PlacedImageItem
+import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.SlateDocument
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.TextBoxItem
@@ -103,6 +104,24 @@ object SlateCrdtMerger {
             }
             .sortedWith(compareBy<PlacedImageItem> { it.updatedAt }.thenBy { it.id })
 
+        // 4b. Merge Shapes (set union by ID, LWW for text/move/resize/style, tombstone filtering)
+        val shapeMap = LinkedHashMap<String, ShapeItem>()
+        for (sh in local.shapes) {
+            shapeMap[sh.id] = sh
+        }
+        for (r in remote.shapes) {
+            val l = shapeMap[r.id]
+            if (l == null || pickRemoteShape(l, r)) {
+                shapeMap[r.id] = r
+            }
+        }
+        val mergedShapes = shapeMap.values
+            .filter { sh ->
+                val tombTs = mergedTombstones[sh.id] ?: Long.MIN_VALUE
+                sh.updatedAt > tombTs
+            }
+            .sortedWith(compareBy<ShapeItem> { it.updatedAt }.thenBy { it.id })
+
         // 5. Merge Board Title (LWW by titleUpdatedAt with deterministic tie-breaker)
         val chooseRemoteTitle = when {
             remote.titleUpdatedAt > local.titleUpdatedAt -> true
@@ -111,6 +130,15 @@ object SlateCrdtMerger {
         }
         val mergedTitle = if (chooseRemoteTitle) remote.title else local.title
         val mergedTitleTs = max(local.titleUpdatedAt, remote.titleUpdatedAt)
+
+        // 6. Merge Folder Assignment (LWW by folderUpdatedAt with deterministic tie-breaker)
+        val chooseRemoteFolder = when {
+            remote.folderUpdatedAt > local.folderUpdatedAt -> true
+            remote.folderUpdatedAt < local.folderUpdatedAt -> false
+            else -> (remote.folderId.orEmpty()) > (local.folderId.orEmpty())
+        }
+        val mergedFolderId = if (chooseRemoteFolder) remote.folderId else local.folderId
+        val mergedFolderTs = max(local.folderUpdatedAt, remote.folderUpdatedAt)
 
         val mergedVersion = max(local.version, remote.version) + 1L
         val mergedUpdatedAt = max(local.updatedAt, remote.updatedAt)
@@ -122,9 +150,12 @@ object SlateCrdtMerger {
             strokes = mergedStrokes,
             texts = mergedTexts,
             images = mergedImages,
+            shapes = mergedShapes,
             version = mergedVersion,
             titleUpdatedAt = mergedTitleTs,
-            deletedItemIds = mergedTombstones
+            deletedItemIds = mergedTombstones,
+            folderId = mergedFolderId,
+            folderUpdatedAt = mergedFolderTs
         )
     }
 
@@ -146,19 +177,31 @@ object SlateCrdtMerger {
         return remoteSig > localSig
     }
 
+    private fun pickRemoteShape(local: ShapeItem, remote: ShapeItem): Boolean {
+        if (remote.updatedAt != local.updatedAt) {
+            return remote.updatedAt > local.updatedAt
+        }
+        val localSig = "${local.kind.name}|${local.text}|${local.x}|${local.y}|${local.width}|${local.height}|${local.strokeColorArgb}"
+        val remoteSig = "${remote.kind.name}|${remote.text}|${remote.x}|${remote.y}|${remote.width}|${remote.height}|${remote.strokeColorArgb}"
+        return remoteSig > localSig
+    }
+
     /**
      * Checks whether two documents have identical visible content & tombstones so sync avoids
      * redundant re-uploads when CRDT merge produces no net change over remote.
      */
     fun hasContentDifference(a: SlateDocument, b: SlateDocument): Boolean {
         if (a.title != b.title) return true
+        if (a.folderId != b.folderId) return true
         if (a.strokes.size != b.strokes.size) return true
         if (a.texts.size != b.texts.size) return true
         if (a.images.size != b.images.size) return true
+        if (a.shapes.size != b.shapes.size) return true
         if (a.deletedItemIds != b.deletedItemIds) return true
         if (a.strokes != b.strokes) return true
         if (a.texts != b.texts) return true
         if (a.images != b.images) return true
+        if (a.shapes != b.shapes) return true
         return false
     }
 }

@@ -10,7 +10,10 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.savindu.slate.model.DefaultFavourites
 import com.savindu.slate.model.PlacedImageItem
+import com.savindu.slate.model.ShapeItem
+import com.savindu.slate.model.ShapeKind
 import com.savindu.slate.model.SlateDocument
+import com.savindu.slate.model.SlateFolder
 import com.savindu.slate.model.SlateSummary
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
@@ -51,15 +54,39 @@ class SlateRepository(private val context: Context) {
     private val thumbsDir = File(context.filesDir, "thumbnails").apply { mkdirs() }
     private val imagesDir = File(context.filesDir, "images").apply { mkdirs() }
     private val prefsFile = File(context.filesDir, "slate_prefs.bin")
+    private val foldersFile = File(context.filesDir, "slate_folders.bin")
 
     private val ioMutex = Mutex()
     private val bitmapCache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
+
+    private data class FoldersIndexState(
+        val folders: MutableList<SlateFolder> = ArrayList(),
+        val slateFolderMap: LinkedHashMap<String, String> = LinkedHashMap()
+    )
 
     companion object {
         private const val MAGIC = 0x534C4154 // "SLAT"
         private const val FORMAT_VERSION_V1 = 1
         private const val FORMAT_VERSION_V2 = 2
+        private const val FORMAT_VERSION_V3 = 3
+        private const val FORMAT_VERSION_V4 = 4
         private const val PREFS_MAGIC = 0x53505246 // "SPRF"
+        private const val FOLDERS_MAGIC = 0x53464C44 // "SFLD"
+        private const val FOLDERS_VERSION = 1
+
+        private fun decodeLegacyToolOrdinal(ord: Int, formatVersion: Int): ToolType {
+            if (formatVersion <= FORMAT_VERSION_V3) {
+                return when (ord) {
+                    0 -> ToolType.PEN
+                    1 -> ToolType.ERASER
+                    2 -> ToolType.HIGHLIGHTER
+                    3 -> ToolType.TEXT
+                    4 -> ToolType.SELECT
+                    else -> ToolType.PEN
+                }
+            }
+            return ToolType.entries.getOrElse(ord) { ToolType.PEN }
+        }
 
         fun slateDriveFileName(slateId: String): String = "slate_$slateId.slate"
         fun thumbDriveFileName(slateId: String): String = "slate_$slateId.png"
@@ -90,7 +117,7 @@ class SlateRepository(private val context: Context) {
 
         private fun writeDocumentStream(out: DataOutputStream, doc: SlateDocument) {
             out.writeInt(MAGIC)
-            out.writeInt(FORMAT_VERSION_V2)
+            out.writeInt(FORMAT_VERSION_V4)
             out.writeUTF(doc.id)
             out.writeUTF(doc.title)
             out.writeLong(doc.updatedAt)
@@ -150,12 +177,38 @@ class SlateRepository(private val context: Context) {
                 out.writeUTF(delId)
                 out.writeLong(delTs)
             }
+
+            // V3 Folder Trailer: optional folderId + folderUpdatedAt
+            val cleanFolderId = doc.folderId?.takeIf { it.isNotBlank() }
+            out.writeBoolean(cleanFolderId != null)
+            if (cleanFolderId != null) {
+                out.writeUTF(cleanFolderId)
+            }
+            out.writeLong(doc.folderUpdatedAt)
+
+            // V4 Shapes Trailer: geometric shapes with embedded text fields + CRDT timestamps
+            out.writeInt(doc.shapes.size)
+            for (sh in doc.shapes) {
+                out.writeUTF(sh.id)
+                out.writeUTF(sh.kind.name)
+                out.writeFloat(sh.x)
+                out.writeFloat(sh.y)
+                out.writeFloat(sh.width)
+                out.writeFloat(sh.height)
+                out.writeLong(sh.strokeColorArgb)
+                out.writeFloat(sh.strokeWidth)
+                out.writeFloat(sh.fillAlpha)
+                out.writeUTF(sh.text)
+                out.writeFloat(sh.fontSize)
+                out.writeLong(sh.textColorArgb)
+                out.writeLong(sh.updatedAt)
+            }
         }
 
         private fun readDocumentStream(inp: DataInputStream): SlateDocument? {
             if (inp.readInt() != MAGIC) return null
             val formatVersion = inp.readInt()
-            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V2) return null
+            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V4) return null
 
             val docId = inp.readUTF()
             val title = inp.readUTF()
@@ -166,7 +219,7 @@ class SlateRepository(private val context: Context) {
             repeat(strokeCount) {
                 val sId = inp.readUTF()
                 val toolOrd = inp.readInt()
-                val tool = ToolType.entries.getOrElse(toolOrd) { ToolType.PEN }
+                val tool = decodeLegacyToolOrdinal(toolOrd, formatVersion)
                 val color = inp.readLong()
                 val size = inp.readFloat()
                 val opacity = inp.readFloat()
@@ -257,6 +310,66 @@ class SlateRepository(private val context: Context) {
                 tombstones[delId] = delTs
             }
 
+            var folderId: String? = null
+            var folderUpdatedAt = 0L
+            if (formatVersion >= FORMAT_VERSION_V3) {
+                try {
+                    val hasFolder = inp.readBoolean()
+                    if (hasFolder) {
+                        folderId = inp.readUTF().takeIf { it.isNotBlank() }
+                    }
+                    folderUpdatedAt = inp.readLong()
+                } catch (_: Exception) {
+                    folderId = null
+                    folderUpdatedAt = 0L
+                }
+            }
+
+            val shapes = ArrayList<ShapeItem>()
+            if (formatVersion >= FORMAT_VERSION_V4) {
+                try {
+                    val shapeCount = inp.readInt().coerceIn(0, 2000)
+                    repeat(shapeCount) {
+                        val sId = inp.readUTF()
+                        val kindName = inp.readUTF()
+                        val kind = try {
+                            ShapeKind.valueOf(kindName)
+                        } catch (_: Exception) {
+                            ShapeKind.ROUNDED_RECT
+                        }
+                        val sx = inp.readFloat()
+                        val sy = inp.readFloat()
+                        val sw = inp.readFloat()
+                        val sh = inp.readFloat()
+                        val sColor = inp.readLong()
+                        val sWidth = inp.readFloat()
+                        val sFill = inp.readFloat()
+                        val sText = inp.readUTF()
+                        val sFontSize = inp.readFloat()
+                        val sTextColor = inp.readLong()
+                        val sUpdatedAt = inp.readLong()
+                        shapes.add(
+                            ShapeItem(
+                                id = sId,
+                                kind = kind,
+                                x = sx,
+                                y = sy,
+                                width = sw,
+                                height = sh,
+                                strokeColorArgb = sColor,
+                                strokeWidth = sWidth,
+                                fillAlpha = sFill,
+                                text = sText,
+                                fontSize = sFontSize,
+                                textColorArgb = sTextColor,
+                                updatedAt = sUpdatedAt
+                            )
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
             return SlateDocument(
                 id = docId,
                 title = title,
@@ -264,9 +377,12 @@ class SlateRepository(private val context: Context) {
                 strokes = strokes,
                 texts = texts,
                 images = images,
+                shapes = shapes,
                 version = docVersion,
                 titleUpdatedAt = titleUpdatedAt,
-                deletedItemIds = tombstones
+                deletedItemIds = tombstones,
+                folderId = folderId,
+                folderUpdatedAt = folderUpdatedAt
             )
         }
 
@@ -366,7 +482,10 @@ class SlateRepository(private val context: Context) {
                     val favs = ArrayList<ToolPreset>(count)
                     repeat(count) {
                         val toolOrd = inp.readInt()
-                        val tool = ToolType.entries.getOrElse(toolOrd) { ToolType.PEN }
+                        val tool = when (toolOrd) {
+                            2 -> ToolType.HIGHLIGHTER
+                            else -> ToolType.PEN
+                        }
                         val color = inp.readLong()
                         val size = inp.readFloat()
                         val opacity = inp.readFloat()
@@ -411,7 +530,8 @@ class SlateRepository(private val context: Context) {
                     out.writeInt(prefs.activeFavouriteIndex)
                     out.writeInt(prefs.favourites.size)
                     for (f in prefs.favourites) {
-                        out.writeInt(f.tool.ordinal)
+                        val stableToolOrd = if (f.tool == ToolType.HIGHLIGHTER) 2 else 0
+                        out.writeInt(stableToolOrd)
                         out.writeLong(f.colorArgb)
                         out.writeFloat(f.size)
                         out.writeFloat(f.opacity)
@@ -424,13 +544,247 @@ class SlateRepository(private val context: Context) {
         }
     }
 
+    private fun readFoldersIndexUnlocked(): FoldersIndexState {
+        if (!foldersFile.exists()) return FoldersIndexState()
+        return try {
+            DataInputStream(BufferedInputStream(FileInputStream(foldersFile))).use { inp ->
+                if (inp.readInt() != FOLDERS_MAGIC) return FoldersIndexState()
+                val ver = inp.readInt()
+                if (ver != FOLDERS_VERSION) return FoldersIndexState()
+
+                val folderCount = inp.readInt().coerceIn(0, 1000)
+                val folders = ArrayList<SlateFolder>(folderCount)
+                repeat(folderCount) {
+                    val id = inp.readUTF()
+                    val name = inp.readUTF()
+                    val hasParent = inp.readBoolean()
+                    val parentId = if (hasParent) inp.readUTF().takeIf { it.isNotBlank() } else null
+                    val createdAt = inp.readLong()
+                    val updatedAt = inp.readLong()
+                    folders.add(SlateFolder(id, name, parentId, createdAt, updatedAt))
+                }
+
+                val mapCount = inp.readInt().coerceIn(0, 5000)
+                val map = LinkedHashMap<String, String>(mapCount)
+                repeat(mapCount) {
+                    val slateId = inp.readUTF()
+                    val fId = inp.readUTF()
+                    if (slateId.isNotBlank() && fId.isNotBlank()) {
+                        map[slateId] = fId
+                    }
+                }
+                FoldersIndexState(folders, map)
+            }
+        } catch (_: Exception) {
+            FoldersIndexState()
+        }
+    }
+
+    private fun writeFoldersIndexUnlocked(state: FoldersIndexState) {
+        try {
+            val tmp = File(context.filesDir, "slate_folders.tmp")
+            DataOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { out ->
+                out.writeInt(FOLDERS_MAGIC)
+                out.writeInt(FOLDERS_VERSION)
+                out.writeInt(state.folders.size)
+                for (f in state.folders) {
+                    out.writeUTF(f.id)
+                    out.writeUTF(f.name)
+                    val pId = f.parentId?.takeIf { it.isNotBlank() }
+                    out.writeBoolean(pId != null)
+                    if (pId != null) out.writeUTF(pId)
+                    out.writeLong(f.createdAt)
+                    out.writeLong(f.updatedAt)
+                }
+                out.writeInt(state.slateFolderMap.size)
+                for ((slateId, folderId) in state.slateFolderMap) {
+                    out.writeUTF(slateId)
+                    out.writeUTF(folderId)
+                }
+            }
+            tmp.renameTo(foldersFile)
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun listFolders(): List<SlateFolder> = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            readFoldersIndexUnlocked().folders.sortedWith(
+                compareBy<SlateFolder> { it.name.lowercase() }.thenBy { it.createdAt }
+            )
+        }
+    }
+
+    suspend fun createFolder(name: String, parentId: String? = null): SlateFolder =
+        withContext(Dispatchers.IO) {
+            ioMutex.withLock {
+                val state = readFoldersIndexUnlocked()
+                val validParent = parentId?.takeIf { pid -> state.folders.any { it.id == pid } }
+                val now = System.currentTimeMillis()
+                val cleanName = name.trim().ifEmpty { "New Folder" }
+                val created = SlateFolder(
+                    id = UUID.randomUUID().toString(),
+                    name = cleanName,
+                    parentId = validParent,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                state.folders.add(created)
+                writeFoldersIndexUnlocked(state)
+                created
+            }
+        }
+
+    suspend fun renameFolder(folderId: String, newName: String) = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            val state = readFoldersIndexUnlocked()
+            val idx = state.folders.indexOfFirst { it.id == folderId }
+            if (idx < 0) return@withLock
+            val clean = newName.trim().ifEmpty { state.folders[idx].name }
+            state.folders[idx] = state.folders[idx].copy(
+                name = clean,
+                updatedAt = System.currentTimeMillis()
+            )
+            writeFoldersIndexUnlocked(state)
+        }
+    }
+
+    /**
+     * Moves [folderId] inside [targetParentId] (`null` = Root).
+     * Returns `false` if [targetParentId] is [folderId] itself or a descendant of [folderId].
+     */
+    suspend fun moveFolder(folderId: String, targetParentId: String?): Boolean =
+        withContext(Dispatchers.IO) {
+            ioMutex.withLock {
+                val state = readFoldersIndexUnlocked()
+                val idx = state.folders.indexOfFirst { it.id == folderId }
+                if (idx < 0) return@withLock false
+                val byId = state.folders.associateBy { it.id }
+                val cleanTarget = targetParentId?.takeIf { it in byId }
+                if (cleanTarget == folderId) return@withLock false
+
+                // Prevent cycles: walk ancestors of cleanTarget to ensure folderId is not among them
+                var cursor = cleanTarget
+                val visited = HashSet<String>()
+                while (cursor != null) {
+                    if (!visited.add(cursor)) return@withLock false
+                    if (cursor == folderId) return@withLock false
+                    cursor = byId[cursor]?.parentId
+                }
+
+                state.folders[idx] = state.folders[idx].copy(
+                    parentId = cleanTarget,
+                    updatedAt = System.currentTimeMillis()
+                )
+                writeFoldersIndexUnlocked(state)
+                true
+            }
+        }
+
+    /**
+     * Deletes [folderId] and safely moves its child subfolders and slates up to [folderId]'s parent
+     * (or Root if top-level), ensuring zero user drawings are lost.
+     */
+    suspend fun deleteFolder(folderId: String): List<String> = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            val state = readFoldersIndexUnlocked()
+            val target = state.folders.firstOrNull { it.id == folderId } ?: return@withLock emptyList()
+            val fallbackParent = target.parentId?.takeIf { pid ->
+                pid != folderId && state.folders.any { it.id == pid }
+            }
+            val now = System.currentTimeMillis()
+
+            // Re-parent direct subfolders
+            for (i in state.folders.indices) {
+                val f = state.folders[i]
+                if (f.parentId == folderId) {
+                    state.folders[i] = f.copy(parentId = fallbackParent, updatedAt = now)
+                }
+            }
+            state.folders.removeAll { it.id == folderId }
+
+            // Re-parent slates assigned to folderId
+            val affectedSlateIds = state.slateFolderMap
+                .filterValues { it == folderId }
+                .keys
+                .toList()
+
+            for (sId in affectedSlateIds) {
+                if (fallbackParent != null) {
+                    state.slateFolderMap[sId] = fallbackParent
+                } else {
+                    state.slateFolderMap.remove(sId)
+                }
+                val doc = loadSlateUnlocked(sId)
+                if (doc != null) {
+                    val updatedDoc = doc.copy(
+                        folderId = fallbackParent,
+                        folderUpdatedAt = now,
+                        updatedAt = max(doc.updatedAt, now),
+                        version = doc.version + 1L
+                    )
+                    writeSlateBinaryOnlyUnlocked(updatedDoc)
+                }
+            }
+
+            writeFoldersIndexUnlocked(state)
+            affectedSlateIds
+        }
+    }
+
+    suspend fun moveSlateToFolder(slateId: String, targetFolderId: String?): Boolean =
+        withContext(Dispatchers.IO) {
+            ioMutex.withLock {
+                val state = readFoldersIndexUnlocked()
+                val validFolder = targetFolderId?.takeIf { fid ->
+                    state.folders.any { it.id == fid }
+                }
+                if (targetFolderId != null && validFolder == null) return@withLock false
+
+                if (validFolder != null) {
+                    state.slateFolderMap[slateId] = validFolder
+                } else {
+                    state.slateFolderMap.remove(slateId)
+                }
+                writeFoldersIndexUnlocked(state)
+
+                val doc = loadSlateUnlocked(slateId)
+                if (doc != null && doc.folderId != validFolder) {
+                    val now = System.currentTimeMillis()
+                    val updatedDoc = doc.copy(
+                        folderId = validFolder,
+                        folderUpdatedAt = now,
+                        updatedAt = max(doc.updatedAt, now),
+                        version = doc.version + 1L
+                    )
+                    writeSlateBinaryOnlyUnlocked(updatedDoc)
+                }
+                true
+            }
+        }
+
+    private fun writeSlateBinaryOnlyUnlocked(doc: SlateDocument) {
+        val canonicalTarget = File(slatesDir, slateDriveFileName(doc.id))
+        val temp = File(slatesDir, "${doc.id}.tmp")
+        DataOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { out ->
+            writeDocumentStream(out, doc)
+        }
+        temp.renameTo(canonicalTarget)
+    }
+
     suspend fun listSlates(): List<SlateSummary> = withContext(Dispatchers.IO) {
         ioMutex.withLock {
             val files = slatesDir.listFiles { f -> f.isFile && f.name.endsWith(".slate") }
                 ?: return@withLock emptyList()
+            val foldersState = readFoldersIndexUnlocked()
+            val validFolderIds = foldersState.folders.asSequence().map { it.id }.toHashSet()
+
             val byId = LinkedHashMap<String, SlateSummary>(files.size)
             for (file in files) {
-                val summary = readSummaryQuick(file) ?: continue
+                val rawSummary = readSummaryQuick(file) ?: continue
+                val assignedFolder = foldersState.slateFolderMap[rawSummary.id]
+                    ?.takeIf { it in validFolderIds }
+                val summary = rawSummary.copy(folderId = assignedFolder)
                 val existing = byId[summary.id]
                 if (existing == null || summary.updatedAt >= existing.updatedAt) {
                     byId[summary.id] = summary
@@ -462,7 +816,10 @@ class SlateRepository(private val context: Context) {
         }
     }
 
-    suspend fun createNewSlate(defaultTitle: String = "Untitled Slate"): SlateDocument =
+    suspend fun createNewSlate(
+        defaultTitle: String = "Untitled Slate",
+        folderId: String? = null
+    ): SlateDocument =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val doc = SlateDocument(
@@ -470,7 +827,9 @@ class SlateRepository(private val context: Context) {
                 title = defaultTitle,
                 updatedAt = now,
                 version = 1L,
-                titleUpdatedAt = now
+                titleUpdatedAt = now,
+                folderId = folderId,
+                folderUpdatedAt = if (folderId != null) now else 0L
             )
             saveSlate(doc, isDarkCanvas = false)
             doc
@@ -523,6 +882,7 @@ class SlateRepository(private val context: Context) {
                     val curStrokeIds = hashedDoc.strokes.asSequence().map { it.id }.toHashSet()
                     val curTextIds = hashedDoc.texts.asSequence().map { it.id }.toHashSet()
                     val curImgIds = hashedDoc.images.asSequence().map { it.id }.toHashSet()
+                    val curShapeIds = hashedDoc.shapes.asSequence().map { it.id }.toHashSet()
 
                     for (s in prevDoc.strokes) {
                         if (s.id !in curStrokeIds) mergedTombstones[s.id] = now
@@ -532,6 +892,9 @@ class SlateRepository(private val context: Context) {
                     }
                     for (img in prevDoc.images) {
                         if (img.id !in curImgIds) mergedTombstones[img.id] = now
+                    }
+                    for (sh in prevDoc.shapes) {
+                        if (sh.id !in curShapeIds) mergedTombstones[sh.id] = now
                     }
                 }
 
@@ -566,6 +929,16 @@ class SlateRepository(private val context: Context) {
                         img
                     }
                 }
+                val activeShapes = hashedDoc.shapes.map { sh ->
+                    val tomb = mergedTombstones[sh.id]
+                    if (tomb != null && sh.updatedAt <= tomb) {
+                        mergedTombstones.remove(sh.id)
+                        sh.copy(updatedAt = now)
+                    } else {
+                        mergedTombstones.remove(sh.id)
+                        sh
+                    }
+                }
 
                 val titleChanged = prevDoc != null && prevDoc.title != hashedDoc.title
                 val nextTitleTs = when {
@@ -579,15 +952,44 @@ class SlateRepository(private val context: Context) {
                     max(prevDoc.version + 1L, hashedDoc.version)
                 }
 
+                // Preserve existing folder assignment when caller didn't explicitly modify folderId
+                val (resolvedFolderId, resolvedFolderTs) = when {
+                    hashedDoc.folderUpdatedAt > (prevDoc?.folderUpdatedAt ?: 0L) ->
+                        hashedDoc.folderId to hashedDoc.folderUpdatedAt
+                    prevDoc != null && prevDoc.folderUpdatedAt > 0L ->
+                        prevDoc.folderId to prevDoc.folderUpdatedAt
+                    else ->
+                        (hashedDoc.folderId ?: prevDoc?.folderId) to max(hashedDoc.folderUpdatedAt, prevDoc?.folderUpdatedAt ?: 0L)
+                }
+
                 hashedDoc.copy(
                     updatedAt = now,
                     strokes = activeStrokes,
                     texts = activeTexts,
                     images = activeImages,
+                    shapes = activeShapes,
                     version = nextVersion,
                     titleUpdatedAt = nextTitleTs,
-                    deletedItemIds = mergedTombstones
+                    deletedItemIds = mergedTombstones,
+                    folderId = resolvedFolderId,
+                    folderUpdatedAt = resolvedFolderTs
                 )
+            }
+
+            // Keep slate_folders.bin index synchronized with saved document folderId
+            val foldersState = readFoldersIndexUnlocked()
+            val validFolderId = docToWrite.folderId?.takeIf { fid ->
+                foldersState.folders.any { it.id == fid }
+            }
+            if (validFolderId != null) {
+                if (foldersState.slateFolderMap[docToWrite.id] != validFolderId) {
+                    foldersState.slateFolderMap[docToWrite.id] = validFolderId
+                    writeFoldersIndexUnlocked(foldersState)
+                }
+            } else if (docToWrite.folderId == null && docToWrite.folderUpdatedAt > 0L) {
+                if (foldersState.slateFolderMap.remove(docToWrite.id) != null) {
+                    writeFoldersIndexUnlocked(foldersState)
+                }
             }
 
             val canonicalTarget = File(slatesDir, slateDriveFileName(docToWrite.id))
@@ -645,7 +1047,7 @@ class SlateRepository(private val context: Context) {
             legacyThumb.delete()
         }
 
-        if (doc.strokes.isEmpty() && doc.texts.isEmpty() && doc.images.isEmpty()) {
+        if (doc.strokes.isEmpty() && doc.texts.isEmpty() && doc.images.isEmpty() && doc.shapes.isEmpty()) {
             if (canonicalThumb.exists()) canonicalThumb.delete()
             return
         }
@@ -702,6 +1104,11 @@ class SlateRepository(private val context: Context) {
             File(slatesDir, "$id.slate").delete()
             File(thumbsDir, thumbDriveFileName(id)).delete()
             File(thumbsDir, "$id.png").delete()
+
+            val foldersState = readFoldersIndexUnlocked()
+            if (foldersState.slateFolderMap.remove(id) != null) {
+                writeFoldersIndexUnlocked(foldersState)
+            }
 
             // Reference-count content-addressed images before removing from disk
             if (doc != null && doc.images.isNotEmpty()) {

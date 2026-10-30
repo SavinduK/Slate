@@ -6,7 +6,15 @@ import kotlin.math.max
 import kotlin.math.min
 
 enum class ToolType {
-    PEN, ERASER, HIGHLIGHTER, TEXT, SELECT
+    PEN, ERASER, HIGHLIGHTER, TEXT, SHAPE, SELECT
+}
+
+enum class ShapeKind {
+    RECTANGLE,
+    ROUNDED_RECT,
+    CIRCLE,
+    DIAMOND,
+    TRIANGLE
 }
 
 enum class EraserMode {
@@ -134,6 +142,30 @@ data class PlacedImageItem(
 }
 
 @Immutable
+data class ShapeItem(
+    val id: String,
+    val kind: ShapeKind = ShapeKind.ROUNDED_RECT,
+    val x: Float,
+    val y: Float,
+    val width: Float = 210f,
+    val height: Float = 128f,
+    val strokeColorArgb: Long = 0xFF181C24L,
+    val strokeWidth: Float = 3.2f,
+    val fillAlpha: Float = 0.08f,
+    val text: String = "",
+    val fontSize: Float = 20f,
+    val textColorArgb: Long = 0xFF181C24L,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    fun bounds(): Rect {
+        val pad = strokeWidth * 0.5f + 2f
+        return Rect(x - pad, y - pad, x + width + pad, y + height + pad)
+    }
+
+    fun rect(): Rect = Rect(x, y, x + width, y + height)
+}
+
+@Immutable
 data class ToolPreset(
     val tool: ToolType, // PEN or HIGHLIGHTER
     val colorArgb: Long,
@@ -149,13 +181,23 @@ data class ToolPreset(
 }
 
 @Immutable
+data class SlateFolder(
+    val id: String,
+    val name: String,
+    val parentId: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Immutable
 data class SlateSummary(
     val id: String,
     val title: String,
     val updatedAt: Long,
     val strokeCount: Int,
     val previewColorBgDark: Boolean = false,
-    val version: Long = 1L
+    val version: Long = 1L,
+    val folderId: String? = null
 )
 
 @Immutable
@@ -166,9 +208,12 @@ data class SlateDocument(
     val strokes: List<StrokeItem> = emptyList(),
     val texts: List<TextBoxItem> = emptyList(),
     val images: List<PlacedImageItem> = emptyList(),
+    val shapes: List<ShapeItem> = emptyList(),
     val version: Long = 1L,
     val titleUpdatedAt: Long = updatedAt,
-    val deletedItemIds: Map<String, Long> = emptyMap()
+    val deletedItemIds: Map<String, Long> = emptyMap(),
+    val folderId: String? = null,
+    val folderUpdatedAt: Long = 0L
 ) {
     fun contentBounds(): Rect? {
         var minX = Float.POSITIVE_INFINITY
@@ -204,6 +249,14 @@ data class SlateDocument(
             maxY = max(maxY, b.bottom)
             hasAny = true
         }
+        for (sh in shapes) {
+            val b = sh.bounds()
+            minX = min(minX, b.left)
+            minY = min(minY, b.top)
+            maxX = max(maxX, b.right)
+            maxY = max(maxY, b.bottom)
+            hasAny = true
+        }
 
         return if (hasAny) Rect(minX, minY, maxX, maxY) else null
     }
@@ -213,7 +266,8 @@ data class SlateDocument(
 data class BoardSnapshot(
     val strokes: List<StrokeItem>,
     val texts: List<TextBoxItem>,
-    val images: List<PlacedImageItem>
+    val images: List<PlacedImageItem>,
+    val shapes: List<ShapeItem> = emptyList()
 )
 
 val DefaultColorSwatches = listOf(

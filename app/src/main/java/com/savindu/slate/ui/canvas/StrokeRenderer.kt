@@ -9,8 +9,10 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Typeface
 import android.os.Build
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -21,6 +23,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import com.savindu.slate.model.PlacedImageItem
+import com.savindu.slate.model.ShapeItem
+import com.savindu.slate.model.ShapeKind
 import com.savindu.slate.model.SlateDocument
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
@@ -250,6 +254,223 @@ object StrokeRenderer {
     }
 
     /**
+     * Draws a geometric [ShapeItem] (fill + crisp stroke) on a Compose [DrawScope].
+     */
+    fun DrawScope.drawComposeShape(shape: ShapeItem, offsetShift: Offset = Offset.Zero) {
+        val left = shape.x + offsetShift.x
+        val top = shape.y + offsetShift.y
+        val w = max(8f, shape.width)
+        val h = max(8f, shape.height)
+        val baseColor = Color(shape.strokeColorArgb.toInt())
+        val fillAlpha = shape.fillAlpha.coerceIn(0f, 0.90f)
+        val strokeStyle = Stroke(
+            width = max(1.2f, shape.strokeWidth),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+        )
+
+        when (shape.kind) {
+            ShapeKind.RECTANGLE -> {
+                val cr = CornerRadius(4f, 4f)
+                if (fillAlpha > 0.005f) {
+                    drawRoundRect(
+                        color = baseColor.copy(alpha = fillAlpha),
+                        topLeft = Offset(left, top),
+                        size = Size(w, h),
+                        cornerRadius = cr
+                    )
+                }
+                drawRoundRect(
+                    color = baseColor,
+                    topLeft = Offset(left, top),
+                    size = Size(w, h),
+                    cornerRadius = cr,
+                    style = strokeStyle
+                )
+            }
+            ShapeKind.ROUNDED_RECT -> {
+                val r = min(w, h) * 0.22f
+                val cr = CornerRadius(r, r)
+                if (fillAlpha > 0.005f) {
+                    drawRoundRect(
+                        color = baseColor.copy(alpha = fillAlpha),
+                        topLeft = Offset(left, top),
+                        size = Size(w, h),
+                        cornerRadius = cr
+                    )
+                }
+                drawRoundRect(
+                    color = baseColor,
+                    topLeft = Offset(left, top),
+                    size = Size(w, h),
+                    cornerRadius = cr,
+                    style = strokeStyle
+                )
+            }
+            ShapeKind.CIRCLE -> {
+                if (fillAlpha > 0.005f) {
+                    drawOval(
+                        color = baseColor.copy(alpha = fillAlpha),
+                        topLeft = Offset(left, top),
+                        size = Size(w, h)
+                    )
+                }
+                drawOval(
+                    color = baseColor,
+                    topLeft = Offset(left, top),
+                    size = Size(w, h),
+                    style = strokeStyle
+                )
+            }
+            ShapeKind.DIAMOND -> {
+                val path = Path().apply {
+                    moveTo(left + w * 0.5f, top)
+                    lineTo(left + w, top + h * 0.5f)
+                    lineTo(left + w * 0.5f, top + h)
+                    lineTo(left, top + h * 0.5f)
+                    close()
+                }
+                if (fillAlpha > 0.005f) {
+                    drawPath(path = path, color = baseColor.copy(alpha = fillAlpha))
+                }
+                drawPath(path = path, color = baseColor, style = strokeStyle)
+            }
+            ShapeKind.TRIANGLE -> {
+                val path = Path().apply {
+                    moveTo(left + w * 0.5f, top)
+                    lineTo(left + w, top + h)
+                    lineTo(left, top + h)
+                    close()
+                }
+                if (fillAlpha > 0.005f) {
+                    drawPath(path = path, color = baseColor.copy(alpha = fillAlpha))
+                }
+                drawPath(path = path, color = baseColor, style = strokeStyle)
+            }
+        }
+    }
+
+    /**
+     * Draws a geometric [ShapeItem] + its centered wrapped text onto an Android native Canvas
+     * for thumbnails and PNG exports.
+     */
+    private fun drawAndroidShapeWithText(
+        canvas: AndroidCanvas,
+        shape: ShapeItem,
+        shapePaint: AndroidPaint,
+        textPaint: AndroidPaint
+    ) {
+        val left = shape.x
+        val top = shape.y
+        val w = max(8f, shape.width)
+        val h = max(8f, shape.height)
+        val rectF = android.graphics.RectF(left, top, left + w, top + h)
+        val rawRgb = shape.strokeColorArgb.toInt() and 0x00FFFFFF
+        val fillAlphaInt = (shape.fillAlpha.coerceIn(0f, 0.90f) * 255f).roundToInt().coerceIn(0, 230)
+        val fillColor = rawRgb or (fillAlphaInt shl 24)
+        val strokeColor = rawRgb or (0xFF shl 24)
+
+        val path: AndroidPath? = when (shape.kind) {
+            ShapeKind.DIAMOND -> AndroidPath().apply {
+                moveTo(left + w * 0.5f, top)
+                lineTo(left + w, top + h * 0.5f)
+                lineTo(left + w * 0.5f, top + h)
+                lineTo(left, top + h * 0.5f)
+                close()
+            }
+            ShapeKind.TRIANGLE -> AndroidPath().apply {
+                moveTo(left + w * 0.5f, top)
+                lineTo(left + w, top + h)
+                lineTo(left, top + h)
+                close()
+            }
+            else -> null
+        }
+
+        if (fillAlphaInt > 2) {
+            shapePaint.reset()
+            shapePaint.isAntiAlias = true
+            shapePaint.style = AndroidPaint.Style.FILL
+            shapePaint.color = fillColor
+            when (shape.kind) {
+                ShapeKind.RECTANGLE -> canvas.drawRoundRect(rectF, 4f, 4f, shapePaint)
+                ShapeKind.ROUNDED_RECT -> {
+                    val r = min(w, h) * 0.22f
+                    canvas.drawRoundRect(rectF, r, r, shapePaint)
+                }
+                ShapeKind.CIRCLE -> canvas.drawOval(rectF, shapePaint)
+                ShapeKind.DIAMOND, ShapeKind.TRIANGLE -> if (path != null) canvas.drawPath(path, shapePaint)
+            }
+        }
+
+        shapePaint.reset()
+        shapePaint.isAntiAlias = true
+        shapePaint.style = AndroidPaint.Style.STROKE
+        shapePaint.strokeWidth = max(1.2f, shape.strokeWidth)
+        shapePaint.strokeCap = AndroidPaint.Cap.ROUND
+        shapePaint.strokeJoin = AndroidPaint.Join.ROUND
+        shapePaint.color = strokeColor
+        when (shape.kind) {
+            ShapeKind.RECTANGLE -> canvas.drawRoundRect(rectF, 4f, 4f, shapePaint)
+            ShapeKind.ROUNDED_RECT -> {
+                val r = min(w, h) * 0.22f
+                canvas.drawRoundRect(rectF, r, r, shapePaint)
+            }
+            ShapeKind.CIRCLE -> canvas.drawOval(rectF, shapePaint)
+            ShapeKind.DIAMOND, ShapeKind.TRIANGLE -> if (path != null) canvas.drawPath(path, shapePaint)
+        }
+
+        if (shape.text.isNotBlank()) {
+            textPaint.color = shape.textColorArgb.toInt()
+            textPaint.textSize = shape.fontSize.coerceIn(10f, 64f)
+            textPaint.textAlign = AndroidPaint.Align.CENTER
+            val maxTextW = max(32f, w * 0.78f)
+            val wrappedLines = wrapAndroidTextLines(shape.text, textPaint, maxTextW)
+            val lineHeight = textPaint.textSize * 1.30f
+            val totalBlockH = wrappedLines.size * lineHeight
+            val centerYOffset = if (shape.kind == ShapeKind.TRIANGLE) h * 0.62f else h * 0.50f
+            var baselineY = top + centerYOffset - totalBlockH * 0.5f + textPaint.textSize * 0.85f
+            val centerX = left + w * 0.5f
+            for (line in wrappedLines) {
+                canvas.drawText(line, centerX, baselineY, textPaint)
+                baselineY += lineHeight
+            }
+            textPaint.textAlign = AndroidPaint.Align.LEFT
+        }
+    }
+
+    private fun wrapAndroidTextLines(
+        text: String,
+        paint: AndroidPaint,
+        maxWidth: Float
+    ): List<String> {
+        val out = ArrayList<String>()
+        for (paragraph in text.split('\n')) {
+            if (paragraph.isEmpty()) {
+                out.add("")
+                continue
+            }
+            val words = paragraph.split(' ')
+            val current = StringBuilder()
+            for (word in words) {
+                val candidate = if (current.isEmpty()) word else "$current $word"
+                if (paint.measureText(candidate) <= maxWidth || current.isEmpty()) {
+                    current.clear()
+                    current.append(candidate)
+                } else {
+                    out.add(current.toString())
+                    current.clear()
+                    current.append(word)
+                }
+            }
+            if (current.isNotEmpty()) {
+                out.add(current.toString())
+            }
+        }
+        return out
+    }
+
+    /**
      * Checks if a line eraser circle at (cx, cy) with radius hits a stroke.
      */
     fun hitTestStroke(stroke: StrokeItem, cx: Float, cy: Float, eraserRadius: Float): Boolean {
@@ -347,6 +568,15 @@ object StrokeRenderer {
             canvas.restore()
         }
 
+        // 1b. Geometric Shapes + Embedded Shape Text Fields
+        val shapePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+        val textPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            if (customTypeface != null) typeface = customTypeface
+        }
+        for (shape in document.shapes) {
+            drawAndroidShapeWithText(canvas, shape, shapePaint, textPaint)
+        }
+
         // 2. Strokes on an isolated saveLayer so Area Eraser (CLEAR) only erases strokes, not background or images!
         val layerCount = canvas.saveLayer(
             padded.left - 100f,
@@ -362,9 +592,7 @@ object StrokeRenderer {
         canvas.restoreToCount(layerCount)
 
         // 3. Text boxes
-        val textPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-            if (customTypeface != null) typeface = customTypeface
-        }
+        textPaint.textAlign = AndroidPaint.Align.LEFT
         for (txt in document.texts) {
             if (txt.text.isBlank()) continue
             textPaint.color = txt.colorArgb.toInt()

@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -33,6 +34,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.R
 import com.savindu.slate.ui.board.BoardScreen
 import com.savindu.slate.ui.home.HomeScreen
 import com.savindu.slate.ui.theme.SlateTheme
@@ -139,6 +141,11 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
         }
     ) {
         composable(route = SlateRoutes.ROUTE_HOME) {
+            val movedMsgTemplate = stringResource(R.string.moved_to_folder)
+            val invalidFolderMoveMsg = stringResource(R.string.cannot_move_folder_here)
+            val folderDeletedNotice = stringResource(R.string.folder_deleted_kept_slates)
+            val rootLabel = stringResource(R.string.explorer_root_slates)
+
             HomeScreen(
                 uiState = homeState,
                 repository = viewModel.repository,
@@ -157,6 +164,35 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                 },
                 onDeleteSlate = { id ->
                     viewModel.deleteSlateFromHome(id)
+                },
+                onOpenFolder = viewModel::openFolder,
+                onOpenUnfiledSlates = viewModel::openUnfiledSlates,
+                onNavigateUpFolder = { viewModel.navigateUpFolder() },
+                onCreateFolder = { name, parentId, onCreated ->
+                    viewModel.createFolderFromHome(name, parentId, onCreated)
+                },
+                onRenameFolder = { folderId, newName ->
+                    viewModel.renameFolderFromHome(folderId, newName)
+                },
+                onMoveFolder = { folderId, targetParentId ->
+                    viewModel.moveFolderFromHome(
+                        folderId = folderId,
+                        targetParentId = targetParentId,
+                        movedMessageTemplate = movedMsgTemplate,
+                        invalidMoveMessage = invalidFolderMoveMsg,
+                        rootLabel = rootLabel
+                    )
+                },
+                onDeleteFolder = { folderId ->
+                    viewModel.deleteFolderFromHome(folderId, folderDeletedNotice)
+                },
+                onMoveSlateToFolder = { slateId, targetFolderId ->
+                    viewModel.moveSlateToFolderFromHome(
+                        slateId = slateId,
+                        targetFolderId = targetFolderId,
+                        movedMessageTemplate = movedMsgTemplate,
+                        rootLabel = rootLabel
+                    )
                 },
                 onToggleDarkMode = viewModel::toggleDarkMode,
                 onToggleHandDraw = viewModel::toggleHandDraw,

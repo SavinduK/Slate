@@ -70,4 +70,53 @@
     <string name="delete_selection">Delete Selection</string>
     <string name="select_mode_freeform">Freeform</string>
     <string name="select_mode_rectangle">Rectangle</string>
+
+    <!-- Canvas Hold-to-Paste & Copy -->
+    <string name="action_paste">Paste</string>
+    <string name="action_copy">Copy</string>
+    <string name="copied_to_clipboard">Copied selection</string>
+    <string name="clipboard_nothing_to_paste">Nothing on clipboard to paste</string>
+
+    <!-- Folders & Horizontal File Explorer -->
+    <string name="explorer_root_slates">Slates</string>
+    <string name="new_folder">New folder</string>
+    <string name="create_folder_title">New Folder</string>
+    <string name="create_action">Create</string>
+    <string name="folder_name_placeholder">Folder name…</string>
+    <string name="untitled_folder">New Folder</string>
+    <string name="open_folder">Open folder</string>
+    <string name="move_to_folder">Move to folder</string>
+    <string name="move_to_folder_title">Move to Folder</string>
+    <string name="rename_folder">Rename folder</string>
+    <string name="delete_folder">Delete folder</string>
+    <string name="folder_up">Up one folder</string>
+    <string name="moved_to_folder">Moved to %1$s</string>
+    <string name="folder_deleted_kept_slates">Folder removed • Items moved up</string>
+    <string name="cannot_move_folder_here">Cannot move a folder inside itself</string>
+    <string name="empty_folder_title">This folder is empty</string>
+    <string name="empty_folder_subtitle">Tap New to sketch inside this folder, or long-press any slate to move it here.</string>
+
+    <!-- Shapes Tool & Zoom Level Indicator -->
+    <string name="tool_shape">Shapes</string>
+    <string name="shape_rectangle">Rectangle</string>
+    <string name="shape_rounded_rect">Rounded</string>
+    <string name="shape_circle">Circle</string>
+    <string name="shape_diamond">Diamond</string>
+    <string name="shape_triangle">Triangle</string>
+    <string name="shape_fill">Fill</string>
+    <string name="shape_text_placeholder">Type in shape…</string>
+    <string name="zoom_indicator_desc">Zoom level %1$s. Tap to reset to 100 percent</string>
+
+    <!-- Horizontal Folder Navigation Drawer -->
+    <string name="action_open_drawer">Open folders drawer</string>
+    <string name="drawer_all_slates">All slates</string>
+    <string name="drawer_unfiled_slates">Unfiled</string>
+    <string name="drawer_folders_header">Folders</string>
+    <string name="manage_folders">Manage folders</string>
+    <string name="manage_folders_title">Manage Folders</string>
+    <string name="new_subfolder">New subfolder</string>
+    <string name="create_subfolder_title">New Subfolder</string>
+    <string name="expand_folder">Expand folder</string>
+    <string name="collapse_folder">Collapse folder</string>
+    <string name="no_folders_yet">No folders yet • Tap + to create one</string>
 </resources>

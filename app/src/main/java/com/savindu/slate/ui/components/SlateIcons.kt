@@ -49,7 +49,24 @@ enum class SlateIconType {
     SELECT_RECT,
     STAR,
     STAR_FILLED,
-    SLIDERS
+    SLIDERS,
+    FOLDER,
+    FOLDER_PLUS,
+    FOLDER_MOVE,
+    CHEVRON_RIGHT,
+    COPY,
+    SHAPES,
+    SHAPE_RECT,
+    SHAPE_ROUNDED,
+    SHAPE_CIRCLE,
+    SHAPE_DIAMOND,
+    SHAPE_TRIANGLE,
+    MENU,
+    HOME,
+    NOTEBOOK,
+    FOLDER_FILLED,
+    FOLDERS_STACK,
+    CHEVRON_DOWN
 }
 
 /**
@@ -106,6 +123,23 @@ fun SlateVectorIcon(
             SlateIconType.STAR -> drawStar(w, h, tint, stroke, filled = false)
             SlateIconType.STAR_FILLED -> drawStar(w, h, tint, stroke, filled = true)
             SlateIconType.SLIDERS -> drawSliders(w, h, tint, stroke, sw)
+            SlateIconType.FOLDER -> drawFolder(w, h, tint, stroke)
+            SlateIconType.FOLDER_PLUS -> drawFolderPlus(w, h, tint, stroke, sw)
+            SlateIconType.FOLDER_MOVE -> drawFolderMove(w, h, tint, stroke, sw)
+            SlateIconType.CHEVRON_RIGHT -> drawChevronRight(w, h, tint, stroke)
+            SlateIconType.COPY -> drawCopy(w, h, tint, stroke)
+            SlateIconType.SHAPES -> drawShapesCluster(w, h, tint, stroke)
+            SlateIconType.SHAPE_RECT -> drawShapeRect(w, h, tint, stroke)
+            SlateIconType.SHAPE_ROUNDED -> drawShapeRounded(w, h, tint, stroke)
+            SlateIconType.SHAPE_CIRCLE -> drawShapeCircle(w, h, tint, stroke)
+            SlateIconType.SHAPE_DIAMOND -> drawShapeDiamond(w, h, tint, stroke)
+            SlateIconType.SHAPE_TRIANGLE -> drawShapeTriangle(w, h, tint, stroke)
+            SlateIconType.MENU -> drawMenu(w, h, tint, stroke)
+            SlateIconType.HOME -> drawHome(w, h, tint, stroke)
+            SlateIconType.NOTEBOOK -> drawNotebook(w, h, tint, stroke)
+            SlateIconType.FOLDER_FILLED -> drawFolderFilled(w, h, tint)
+            SlateIconType.FOLDERS_STACK -> drawFoldersStack(w, h, tint, stroke)
+            SlateIconType.CHEVRON_DOWN -> drawChevronDown(w, h, tint, stroke)
         }
     }
 }
@@ -674,4 +708,242 @@ private fun DrawScope.drawSliders(w: Float, h: Float, tint: Color, stroke: Strok
     drawLine(tint, Offset(w * 0.18f, y2), Offset(w * 0.34f, y2), sw, StrokeCap.Round)
     drawLine(tint, Offset(w * 0.54f, y2), Offset(w * 0.82f, y2), sw, StrokeCap.Round)
     drawCircle(tint, radius = w * 0.09f, center = Offset(w * 0.44f, y2), style = stroke)
+}
+
+private fun DrawScope.drawFolderOutlinePath(w: Float, h: Float): Path {
+    return Path().apply {
+        moveTo(w * 0.14f, h * 0.30f)
+        quadraticTo(w * 0.14f, h * 0.21f, w * 0.23f, h * 0.21f)
+        lineTo(w * 0.39f, h * 0.21f)
+        lineTo(w * 0.47f, h * 0.31f)
+        lineTo(w * 0.77f, h * 0.31f)
+        quadraticTo(w * 0.86f, h * 0.31f, w * 0.86f, h * 0.40f)
+        lineTo(w * 0.86f, h * 0.72f)
+        quadraticTo(w * 0.86f, h * 0.81f, w * 0.77f, h * 0.81f)
+        lineTo(w * 0.23f, h * 0.81f)
+        quadraticTo(w * 0.14f, h * 0.81f, w * 0.14f, h * 0.72f)
+        close()
+    }
+}
+
+private fun DrawScope.drawFolder(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawPath(drawFolderOutlinePath(w, h), tint, style = stroke)
+}
+
+private fun DrawScope.drawFolderPlus(w: Float, h: Float, tint: Color, stroke: Stroke, sw: Float) {
+    drawPath(drawFolderOutlinePath(w, h), tint, style = stroke)
+    drawLine(tint, Offset(w * 0.50f, h * 0.45f), Offset(w * 0.50f, h * 0.67f), sw, StrokeCap.Round)
+    drawLine(tint, Offset(w * 0.39f, h * 0.56f), Offset(w * 0.61f, h * 0.56f), sw, StrokeCap.Round)
+}
+
+private fun DrawScope.drawFolderMove(w: Float, h: Float, tint: Color, stroke: Stroke, sw: Float) {
+    drawPath(drawFolderOutlinePath(w, h), tint, style = stroke)
+    drawLine(tint, Offset(w * 0.36f, h * 0.56f), Offset(w * 0.63f, h * 0.56f), sw, StrokeCap.Round)
+    val tip = Path().apply {
+        moveTo(w * 0.53f, h * 0.46f)
+        lineTo(w * 0.64f, h * 0.56f)
+        lineTo(w * 0.53f, h * 0.66f)
+    }
+    drawPath(tip, tint, style = stroke)
+}
+
+private fun DrawScope.drawChevronRight(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val path = Path().apply {
+        moveTo(w * 0.38f, h * 0.24f)
+        lineTo(w * 0.64f, h * 0.50f)
+        lineTo(w * 0.38f, h * 0.76f)
+    }
+    drawPath(path, tint, style = stroke)
+}
+
+private fun DrawScope.drawCopy(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.32f, h * 0.30f),
+        size = Size(w * 0.48f, h * 0.52f),
+        cornerRadius = CornerRadius(w * 0.09f, w * 0.09f),
+        style = stroke
+    )
+    val backSheet = Path().apply {
+        moveTo(w * 0.64f, h * 0.24f)
+        lineTo(w * 0.64f, h * 0.22f)
+        quadraticTo(w * 0.64f, h * 0.16f, w * 0.56f, h * 0.16f)
+        lineTo(w * 0.28f, h * 0.16f)
+        quadraticTo(w * 0.20f, h * 0.16f, w * 0.20f, h * 0.24f)
+        lineTo(w * 0.20f, h * 0.64f)
+        quadraticTo(w * 0.20f, h * 0.70f, w * 0.26f, h * 0.70f)
+    }
+    drawPath(backSheet, tint, style = stroke)
+}
+
+private fun DrawScope.drawShapesCluster(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Interlocking geometric square + circle icon for the Shapes tool
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.16f, h * 0.18f),
+        size = Size(w * 0.44f, h * 0.44f),
+        cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+        style = stroke
+    )
+    drawCircle(
+        color = tint,
+        radius = w * 0.23f,
+        center = Offset(w * 0.62f, h * 0.62f),
+        style = stroke
+    )
+}
+
+private fun DrawScope.drawShapeRect(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.16f, h * 0.22f),
+        size = Size(w * 0.68f, h * 0.56f),
+        cornerRadius = CornerRadius(w * 0.03f, w * 0.03f),
+        style = stroke
+    )
+}
+
+private fun DrawScope.drawShapeRounded(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.16f, h * 0.22f),
+        size = Size(w * 0.68f, h * 0.56f),
+        cornerRadius = CornerRadius(w * 0.18f, w * 0.18f),
+        style = stroke
+    )
+}
+
+private fun DrawScope.drawShapeCircle(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawCircle(
+        color = tint,
+        radius = w * 0.32f,
+        center = Offset(w * 0.50f, h * 0.50f),
+        style = stroke
+    )
+}
+
+private fun DrawScope.drawShapeDiamond(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val path = Path().apply {
+        moveTo(w * 0.50f, h * 0.15f)
+        lineTo(w * 0.85f, h * 0.50f)
+        lineTo(w * 0.50f, h * 0.85f)
+        lineTo(w * 0.15f, h * 0.50f)
+        close()
+    }
+    drawPath(path, tint, style = stroke)
+}
+
+private fun DrawScope.drawShapeTriangle(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val path = Path().apply {
+        moveTo(w * 0.50f, h * 0.17f)
+        lineTo(w * 0.85f, h * 0.80f)
+        lineTo(w * 0.15f, h * 0.80f)
+        close()
+    }
+    drawPath(path, tint, style = stroke)
+}
+
+private fun DrawScope.drawMenu(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val rows = floatArrayOf(0.28f, 0.50f, 0.72f)
+    for (ry in rows) {
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.18f, h * ry),
+            end = Offset(w * 0.82f, h * ry),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawHome(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Filled-style rounded house with arched doorway cutout (matching breadcrumb home icon)
+    val house = Path().apply {
+        moveTo(w * 0.50f, h * 0.16f)
+        lineTo(w * 0.84f, h * 0.45f)
+        lineTo(w * 0.84f, h * 0.78f)
+        quadraticTo(w * 0.84f, h * 0.85f, w * 0.76f, h * 0.85f)
+        lineTo(w * 0.60f, h * 0.85f)
+        lineTo(w * 0.60f, h * 0.60f)
+        quadraticTo(w * 0.60f, h * 0.52f, w * 0.50f, h * 0.52f)
+        quadraticTo(w * 0.40f, h * 0.52f, w * 0.40f, h * 0.60f)
+        lineTo(w * 0.40f, h * 0.85f)
+        lineTo(w * 0.24f, h * 0.85f)
+        quadraticTo(w * 0.16f, h * 0.85f, w * 0.16f, h * 0.78f)
+        lineTo(w * 0.16f, h * 0.45f)
+        close()
+    }
+    drawPath(house, tint)
+    drawPath(house, tint, style = Stroke(width = stroke.width * 0.65f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+}
+
+private fun DrawScope.drawNotebook(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Solid/crisp rounded notebook icon with left-edge ring notches ("All slates")
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.24f, h * 0.15f),
+        size = Size(w * 0.56f, h * 0.70f),
+        cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+        style = stroke
+    )
+    val ticks = floatArrayOf(0.32f, 0.50f, 0.68f)
+    for (ty in ticks) {
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.16f, h * ty),
+            end = Offset(w * 0.30f, h * ty),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawFolderFilled(w: Float, h: Float, tint: Color) {
+    val path = Path().apply {
+        moveTo(w * 0.14f, h * 0.30f)
+        quadraticTo(w * 0.14f, h * 0.22f, w * 0.22f, h * 0.22f)
+        lineTo(w * 0.41f, h * 0.22f)
+        lineTo(w * 0.49f, h * 0.32f)
+        lineTo(w * 0.78f, h * 0.32f)
+        quadraticTo(w * 0.86f, h * 0.32f, w * 0.86f, h * 0.40f)
+        lineTo(w * 0.86f, h * 0.73f)
+        quadraticTo(w * 0.86f, h * 0.81f, w * 0.78f, h * 0.81f)
+        lineTo(w * 0.22f, h * 0.81f)
+        quadraticTo(w * 0.14f, h * 0.81f, w * 0.14f, h * 0.73f)
+        close()
+    }
+    drawPath(path, tint)
+}
+
+private fun DrawScope.drawFoldersStack(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Folder outline with downward chevron inside (matching "Folders" section header)
+    val folderPath = Path().apply {
+        moveTo(w * 0.14f, h * 0.30f)
+        quadraticTo(w * 0.14f, h * 0.22f, w * 0.22f, h * 0.22f)
+        lineTo(w * 0.41f, h * 0.22f)
+        lineTo(w * 0.49f, h * 0.32f)
+        lineTo(w * 0.78f, h * 0.32f)
+        quadraticTo(w * 0.86f, h * 0.32f, w * 0.86f, h * 0.40f)
+        lineTo(w * 0.86f, h * 0.73f)
+        quadraticTo(w * 0.86f, h * 0.81f, w * 0.78f, h * 0.81f)
+        lineTo(w * 0.22f, h * 0.81f)
+        quadraticTo(w * 0.14f, h * 0.81f, w * 0.14f, h * 0.73f)
+        close()
+    }
+    drawPath(folderPath, tint, style = stroke)
+    val innerChevron = Path().apply {
+        moveTo(w * 0.38f, h * 0.52f)
+        lineTo(w * 0.50f, h * 0.64f)
+        lineTo(w * 0.62f, h * 0.52f)
+    }
+    drawPath(innerChevron, tint, style = stroke)
+}
+
+private fun DrawScope.drawChevronDown(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val path = Path().apply {
+        moveTo(w * 0.27f, h * 0.38f)
+        lineTo(w * 0.50f, h * 0.62f)
+        lineTo(w * 0.73f, h * 0.38f)
+    }
+    drawPath(path, tint, style = stroke)
 }

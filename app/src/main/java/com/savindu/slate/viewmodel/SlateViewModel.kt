@@ -3,9 +3,13 @@ package com.savindu.slate.viewmodel
 import android.app.Activity
 import android.app.Application
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.lifecycle.AndroidViewModel
@@ -17,7 +21,10 @@ import com.savindu.slate.model.DriveSyncUiState
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.SelectionMode
+import com.savindu.slate.model.ShapeItem
+import com.savindu.slate.model.ShapeKind
 import com.savindu.slate.model.SlateDocument
+import com.savindu.slate.model.SlateFolder
 import com.savindu.slate.model.SlateSummary
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
@@ -36,6 +43,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -45,19 +54,100 @@ enum class ActivePopover {
     ERASER,
     HIGHLIGHTER,
     TEXT,
+    SHAPE,
     IMPORT_MENU,
     SHARE_MENU
 }
 
 data class HomeUiState(
     val slates: List<SlateSummary> = emptyList(),
+    val folders: List<SlateFolder> = emptyList(),
+    val currentFolderId: String? = null,
+    val showUnfiledOnly: Boolean = false,
     val isLoading: Boolean = true,
     val isPullRefreshing: Boolean = false,
     val darkMode: Boolean = false,
     val handDrawEnabled: Boolean = false,
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
     val toastMessage: String? = null
-)
+) {
+    val visibleFolders: List<SlateFolder>
+        get() = folders
+            .filter { it.parentId == currentFolderId }
+            .sortedWith(compareBy<SlateFolder> { it.name.lowercase() }.thenBy { it.createdAt })
+
+    val visibleSlates: List<SlateSummary>
+        get() = slates.filter { it.folderId == currentFolderId }
+
+    val displayedSlates: List<SlateSummary>
+        get() = when {
+            currentFolderId != null -> slates.filter { it.folderId == currentFolderId }
+            showUnfiledOnly -> slates.filter { it.folderId == null }
+            else -> slates
+        }
+
+    val unfiledSlateCount: Int
+        get() = slates.count { it.folderId == null }
+
+    val currentFolder: SlateFolder?
+        get() = currentFolderId?.let { id -> folders.firstOrNull { it.id == id } }
+
+    fun breadcrumbPath(): List<SlateFolder> {
+        val targetId = currentFolderId ?: return emptyList()
+        val byId = folders.associateBy { it.id }
+        val chain = ArrayList<SlateFolder>()
+        val visited = HashSet<String>()
+        var cursor: String? = targetId
+        while (cursor != null && visited.add(cursor)) {
+            val f = byId[cursor] ?: break
+            chain.add(f)
+            cursor = f.parentId
+        }
+        chain.reverse()
+        return chain
+    }
+
+    fun countItemsInFolder(folderId: String): Int {
+        val childrenByParent = folders.groupBy { it.parentId }
+        val slatesByFolder = slates.groupBy { it.folderId }
+        var total = 0
+        val queue = ArrayDeque<String>()
+        val visited = HashSet<String>()
+        queue.add(folderId)
+        visited.add(folderId)
+        while (queue.isNotEmpty()) {
+            val fid = queue.removeFirst()
+            total += slatesByFolder[fid]?.size ?: 0
+            for (sub in childrenByParent[fid].orEmpty()) {
+                if (visited.add(sub.id)) {
+                    if (fid == folderId) total += 1 // count direct subfolder
+                    queue.add(sub.id)
+                }
+            }
+        }
+        return total
+    }
+
+    fun countSlatesInFolderTree(folderId: String): Int {
+        val childrenByParent = folders.groupBy { it.parentId }
+        val slatesByFolder = slates.groupBy { it.folderId }
+        var total = 0
+        val queue = ArrayDeque<String>()
+        val visited = HashSet<String>()
+        queue.add(folderId)
+        visited.add(folderId)
+        while (queue.isNotEmpty()) {
+            val fid = queue.removeFirst()
+            total += slatesByFolder[fid]?.size ?: 0
+            for (sub in childrenByParent[fid].orEmpty()) {
+                if (visited.add(sub.id)) {
+                    queue.add(sub.id)
+                }
+            }
+        }
+        return total
+    }
+}
 
 data class BoardUiState(
     val slateId: String = "",
@@ -65,6 +155,7 @@ data class BoardUiState(
     val strokes: List<StrokeItem> = emptyList(),
     val texts: List<TextBoxItem> = emptyList(),
     val images: List<PlacedImageItem> = emptyList(),
+    val shapes: List<ShapeItem> = emptyList(),
     val activeTool: ToolType = ToolType.PEN,
     val activePopover: ActivePopover = ActivePopover.NONE,
 
@@ -86,6 +177,13 @@ data class BoardUiState(
     val textColor: Long = 0xFF181C24L,
     val textSize: Float = 22f,
 
+    // Shape settings
+    val activeShapeKind: ShapeKind = ShapeKind.ROUNDED_RECT,
+    val shapeColor: Long = 0xFF181C24L,
+    val shapeStrokeWidth: Float = 3.2f,
+    val shapeFillAlpha: Float = 0.08f,
+    val shapeFontSize: Float = 20f,
+
     // Customizable Favourites toolbar
     val favourites: List<ToolPreset> = DefaultFavourites,
     val activeFavouriteIndex: Int = 0,
@@ -96,9 +194,12 @@ data class BoardUiState(
     val selectedTextId: String? = null,
     val editingTextId: String? = null,
     val selectedImageId: String? = null,
+    val selectedShapeId: String? = null,
+    val editingShapeId: String? = null,
     val selectedStrokeIds: Set<String> = emptySet(),
     val selectedTextIds: Set<String> = emptySet(),
     val selectedImageIds: Set<String> = emptySet(),
+    val selectedShapeIds: Set<String> = emptySet(),
     val selectionBoundsWorld: Rect? = null,
     val isActivelyDrawing: Boolean = false,
     val fingerDraws: Boolean = false,
@@ -122,7 +223,14 @@ data class BoardUiState(
     val hasLassoSelection: Boolean
         get() = selectedStrokeIds.isNotEmpty() ||
             selectedTextIds.isNotEmpty() ||
-            selectedImageIds.isNotEmpty()
+            selectedImageIds.isNotEmpty() ||
+            selectedShapeIds.isNotEmpty()
+
+    val hasCopyableSelection: Boolean
+        get() = hasLassoSelection ||
+            selectedImageId != null ||
+            selectedTextId != null ||
+            selectedShapeId != null
 
     fun currentBrushPreset(): ToolPreset? {
         return when (activeTool) {
@@ -160,6 +268,13 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private val textWorldLayouts = HashMap<String, TextWorldLayout>()
     private var openDocVersion: Long = 1L
     private var openDocTitleUpdatedAt: Long = 0L
+    private var openDocFolderId: String? = null
+    private var openDocFolderUpdatedAt: Long = 0L
+
+    // Internal rich board clipboard (strokes, text boxes, placed images) for Hold -> Copy / Paste
+    private var internalClipboardSnapshot: BoardSnapshot? = null
+    private var internalClipboardCenterWorld: Offset = Offset.Zero
+    private var internalClipboardCopiedAtMs: Long = 0L
 
     private var lineEraseSnapshotCaptured = false
     private var isDirty = false
@@ -186,7 +301,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     activeFavouriteIndex = prefs.activeFavouriteIndex,
                     fingerDraws = prefs.handDrawEnabled,
                     penColor = defaultInk,
-                    textColor = defaultInk
+                    textColor = defaultInk,
+                    shapeColor = defaultInk
                 )
             }
             refreshSlates()
@@ -218,8 +334,18 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshSlates() {
         viewModelScope.launch {
+            val folders = repository.listFolders()
             val list = repository.listSlates()
-            _homeState.update { it.copy(slates = list, isLoading = false) }
+            val validFolderIds = folders.asSequence().map { it.id }.toHashSet()
+            _homeState.update { prev ->
+                val resolvedCurrent = prev.currentFolderId?.takeIf { it in validFolderIds }
+                prev.copy(
+                    slates = list,
+                    folders = folders,
+                    currentFolderId = resolvedCurrent,
+                    isLoading = false
+                )
+            }
         }
     }
 
@@ -245,8 +371,18 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 delay(280L)
             }
+            val folders = repository.listFolders()
             val list = repository.listSlates()
-            _homeState.update { it.copy(slates = list, isLoading = false, isPullRefreshing = false) }
+            val validFolderIds = folders.asSequence().map { it.id }.toHashSet()
+            _homeState.update { prev ->
+                prev.copy(
+                    slates = list,
+                    folders = folders,
+                    currentFolderId = prev.currentFolderId?.takeIf { it in validFolderIds },
+                    isLoading = false,
+                    isPullRefreshing = false
+                )
+            }
         }
     }
 
@@ -361,7 +497,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 !nextDark && s.textColor == 0xFFF4F7FCL -> 0xFF181C24L
                 else -> s.textColor
             }
-            s.copy(penColor = updatedPen, textColor = updatedText)
+            val updatedShape = when {
+                nextDark && s.shapeColor == 0xFF181C24L -> 0xFFF4F7FCL
+                !nextDark && s.shapeColor == 0xFFF4F7FCL -> 0xFF181C24L
+                else -> s.shapeColor
+            }
+            s.copy(penColor = updatedPen, textColor = updatedText, shapeColor = updatedShape)
         }
         persistPrefs()
     }
@@ -388,15 +529,142 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Slate Lifecycle & Persistence ---
+    // --- Folder Explorer & Slate Lifecycle ---
+
+    fun openFolder(folderId: String?) {
+        _homeState.update { prev ->
+            val valid = folderId?.takeIf { id -> prev.folders.any { it.id == id } }
+            prev.copy(currentFolderId = valid, showUnfiledOnly = false)
+        }
+    }
+
+    fun openUnfiledSlates() {
+        _homeState.update { prev ->
+            prev.copy(currentFolderId = null, showUnfiledOnly = true)
+        }
+    }
+
+    fun navigateUpFolder(): Boolean {
+        val state = _homeState.value
+        if (state.currentFolderId == null && state.showUnfiledOnly) {
+            _homeState.update { it.copy(showUnfiledOnly = false) }
+            return true
+        }
+        val current = state.currentFolder ?: return false
+        _homeState.update { it.copy(currentFolderId = current.parentId, showUnfiledOnly = false) }
+        return true
+    }
+
+    fun createFolderFromHome(
+        name: String,
+        parentId: String? = _homeState.value.currentFolderId,
+        onCreated: ((SlateFolder) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val created = repository.createFolder(name, parentId)
+            val folders = repository.listFolders()
+            val list = repository.listSlates()
+            _homeState.update {
+                it.copy(folders = folders, slates = list, isLoading = false)
+            }
+            onCreated?.invoke(created)
+        }
+    }
+
+    fun renameFolderFromHome(folderId: String, newName: String) {
+        viewModelScope.launch {
+            repository.renameFolder(folderId, newName)
+            refreshSlates()
+        }
+    }
+
+    fun moveFolderFromHome(
+        folderId: String,
+        targetParentId: String?,
+        movedMessageTemplate: String,
+        invalidMoveMessage: String,
+        rootLabel: String
+    ) {
+        viewModelScope.launch {
+            val moved = repository.moveFolder(folderId, targetParentId)
+            if (!moved) {
+                showHomeToast(invalidMoveMessage)
+                return@launch
+            }
+            val folders = repository.listFolders()
+            val list = repository.listSlates()
+            _homeState.update { it.copy(folders = folders, slates = list) }
+            val destName = targetParentId?.let { tid ->
+                folders.firstOrNull { it.id == tid }?.name
+            } ?: rootLabel
+            showHomeToast(String.format(movedMessageTemplate, destName))
+        }
+    }
+
+    fun deleteFolderFromHome(folderId: String, deletedNotice: String) {
+        viewModelScope.launch {
+            val deletedFolder = _homeState.value.folders.firstOrNull { it.id == folderId }
+            val fallbackParent = deletedFolder?.parentId
+            val affectedSlateIds = repository.deleteFolder(folderId)
+            for (sId in affectedSlateIds) {
+                syncEngine.onLocalSlateSaved(sId)
+            }
+            val folders = repository.listFolders()
+            val list = repository.listSlates()
+            val validIds = folders.asSequence().map { it.id }.toHashSet()
+            _homeState.update { prev ->
+                val nextCurrent = if (prev.currentFolderId == folderId ||
+                    (prev.currentFolderId != null && prev.currentFolderId !in validIds)
+                ) {
+                    fallbackParent?.takeIf { it in validIds }
+                } else {
+                    prev.currentFolderId
+                }
+                prev.copy(
+                    folders = folders,
+                    slates = list,
+                    currentFolderId = nextCurrent
+                )
+            }
+            showHomeToast(deletedNotice)
+        }
+    }
+
+    fun moveSlateToFolderFromHome(
+        slateId: String,
+        targetFolderId: String?,
+        movedMessageTemplate: String,
+        rootLabel: String
+    ) {
+        viewModelScope.launch {
+            val ok = repository.moveSlateToFolder(slateId, targetFolderId)
+            if (!ok) return@launch
+            if (_boardState.value.slateId == slateId) {
+                openDocFolderId = targetFolderId
+                openDocFolderUpdatedAt = System.currentTimeMillis()
+            }
+            syncEngine.onLocalSlateSaved(slateId)
+            val folders = repository.listFolders()
+            val list = repository.listSlates()
+            _homeState.update { it.copy(folders = folders, slates = list) }
+            val destName = targetFolderId?.let { tid ->
+                folders.firstOrNull { it.id == tid }?.name
+            } ?: rootLabel
+            showHomeToast(String.format(movedMessageTemplate, destName))
+        }
+    }
 
     fun createAndOpenSlate(onCreated: (String) -> Unit) {
         viewModelScope.launch {
             debouncedSaveJob?.cancel()
+            val targetFolderId = _homeState.value.currentFolderId
             if (_boardState.value.slateId.isNotEmpty() && isDirty) {
                 saveCurrentBoardInternal(showBadge = false)
             }
-            val doc = repository.createNewSlate("Untitled Slate")
+            val doc = repository.createNewSlate(
+                defaultTitle = "Untitled Slate",
+                folderId = targetFolderId
+            )
             syncEngine.onLocalSlateSaved(doc.id)
             refreshSlates()
             onCreated(doc.id)
@@ -438,6 +706,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             textWorldLayouts.clear()
             openDocVersion = doc.version
             openDocTitleUpdatedAt = doc.titleUpdatedAt
+            openDocFolderId = doc.folderId
+            openDocFolderUpdatedAt = doc.folderUpdatedAt
             isDirty = false
 
             val isDark = _homeState.value.darkMode
@@ -450,13 +720,17 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     strokes = doc.strokes,
                     texts = doc.texts,
                     images = doc.images,
+                    shapes = doc.shapes,
                     activePopover = ActivePopover.NONE,
                     selectedTextId = null,
                     editingTextId = null,
                     selectedImageId = null,
+                    selectedShapeId = null,
+                    editingShapeId = null,
                     selectedStrokeIds = emptySet(),
                     selectedTextIds = emptySet(),
                     selectedImageIds = emptySet(),
+                    selectedShapeIds = emptySet(),
                     selectionBoundsWorld = null,
                     isCustomizingFavourites = false,
                     isActivelyDrawing = false,
@@ -465,7 +739,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     canUndo = false,
                     canRedo = false,
                     penColor = if (prev.penColor == 0xFF181C24L || prev.penColor == 0xFFF4F7FCL) defaultInk else prev.penColor,
-                    textColor = if (prev.textColor == 0xFF181C24L || prev.textColor == 0xFFF4F7FCL) defaultInk else prev.textColor
+                    textColor = if (prev.textColor == 0xFF181C24L || prev.textColor == 0xFFF4F7FCL) defaultInk else prev.textColor,
+                    shapeColor = if (prev.shapeColor == 0xFF181C24L || prev.shapeColor == 0xFFF4F7FCL) defaultInk else prev.shapeColor
                 )
             }
             startAutoSaveLoop()
@@ -545,13 +820,18 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             strokes = s.strokes,
             texts = cleanedTexts,
             images = s.images,
+            shapes = s.shapes,
             version = openDocVersion,
             titleUpdatedAt = openDocTitleUpdatedAt,
-            deletedItemIds = HashMap(sessionDeletedItemIds)
+            deletedItemIds = HashMap(sessionDeletedItemIds),
+            folderId = openDocFolderId,
+            folderUpdatedAt = openDocFolderUpdatedAt
         )
         val saved = repository.saveSlate(doc, isDarkCanvas = _homeState.value.darkMode)
         openDocVersion = saved.version
         openDocTitleUpdatedAt = saved.titleUpdatedAt
+        openDocFolderId = saved.folderId
+        openDocFolderUpdatedAt = saved.folderUpdatedAt
         sessionDeletedItemIds.clear()
         sessionDeletedItemIds.putAll(saved.deletedItemIds)
         isDirty = false
@@ -628,6 +908,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         ToolType.ERASER -> ActivePopover.ERASER
                         ToolType.HIGHLIGHTER -> ActivePopover.HIGHLIGHTER
                         ToolType.TEXT -> ActivePopover.TEXT
+                        ToolType.SHAPE -> ActivePopover.SHAPE
                         ToolType.SELECT -> ActivePopover.NONE
                     }
                     s.copy(
@@ -647,9 +928,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     selectedStrokeIds = if (tool != ToolType.SELECT) emptySet() else s.selectedStrokeIds,
                     selectedTextIds = if (tool != ToolType.SELECT) emptySet() else s.selectedTextIds,
                     selectedImageIds = if (tool != ToolType.SELECT) emptySet() else s.selectedImageIds,
+                    selectedShapeIds = if (tool != ToolType.SELECT) emptySet() else s.selectedShapeIds,
                     selectionBoundsWorld = if (tool != ToolType.SELECT) null else s.selectionBoundsWorld,
                     editingTextId = if (tool != ToolType.TEXT) null else s.editingTextId,
-                    selectedTextId = if (tool != ToolType.TEXT) null else s.selectedTextId
+                    selectedTextId = if (tool != ToolType.TEXT) null else s.selectedTextId,
+                    editingShapeId = if (tool != ToolType.SHAPE) null else s.editingShapeId,
+                    selectedShapeId = if (tool != ToolType.SHAPE) null else s.selectedShapeId
                 )
             }
         }
@@ -687,9 +971,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedImageId = null,
                 selectedTextId = null,
                 editingTextId = null,
+                selectedShapeId = null,
+                editingShapeId = null,
                 selectedStrokeIds = emptySet(),
                 selectedTextIds = emptySet(),
                 selectedImageIds = emptySet(),
+                selectedShapeIds = emptySet(),
                 selectionBoundsWorld = null
             )
         }
@@ -701,6 +988,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedStrokeIds = emptySet(),
                 selectedTextIds = emptySet(),
                 selectedImageIds = emptySet(),
+                selectedShapeIds = emptySet(),
                 selectionBoundsWorld = null
             )
         }
@@ -780,6 +1068,57 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateShapeSettings(
+        kind: ShapeKind? = null,
+        color: Long? = null,
+        strokeWidth: Float? = null,
+        fillAlpha: Float? = null,
+        fontSize: Float? = null
+    ) {
+        val now = System.currentTimeMillis()
+        var modifiedSelectedShape = false
+        _boardState.update { s ->
+            val nextKind = kind ?: s.activeShapeKind
+            val nextColor = color ?: s.shapeColor
+            val nextStroke = (strokeWidth ?: s.shapeStrokeWidth).coerceIn(1.5f, 16f)
+            val nextFill = (fillAlpha ?: s.shapeFillAlpha).coerceIn(0f, 0.65f)
+            val nextFont = (fontSize ?: s.shapeFontSize).coerceIn(12f, 48f)
+            val targetId = s.selectedShapeId ?: s.editingShapeId
+            val updatedShapes = if (targetId != null) {
+                modifiedSelectedShape = true
+                isDirty = true
+                s.shapes.map { sh ->
+                    if (sh.id == targetId) {
+                        sh.copy(
+                            kind = kind ?: sh.kind,
+                            strokeColorArgb = color ?: sh.strokeColorArgb,
+                            textColorArgb = color ?: sh.textColorArgb,
+                            strokeWidth = if (strokeWidth != null) nextStroke else sh.strokeWidth,
+                            fillAlpha = if (fillAlpha != null) nextFill else sh.fillAlpha,
+                            fontSize = if (fontSize != null) nextFont else sh.fontSize,
+                            updatedAt = now
+                        )
+                    } else {
+                        sh
+                    }
+                }
+            } else {
+                s.shapes
+            }
+            s.copy(
+                activeShapeKind = nextKind,
+                shapeColor = nextColor,
+                shapeStrokeWidth = nextStroke,
+                shapeFillAlpha = nextFill,
+                shapeFontSize = nextFont,
+                shapes = updatedShapes
+            )
+        }
+        if (modifiedSelectedShape) {
+            scheduleDebouncedSave()
+        }
+    }
+
     // --- Customizable Favourites Capsule ---
 
     companion object {
@@ -804,9 +1143,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     highlighterOpacity = preset.opacity,
                     activeFavouriteIndex = index,
                     activePopover = ActivePopover.NONE,
+                    selectedShapeId = null,
+                    editingShapeId = null,
                     selectedStrokeIds = emptySet(),
                     selectedTextIds = emptySet(),
                     selectedImageIds = emptySet(),
+                    selectedShapeIds = emptySet(),
                     selectionBoundsWorld = null
                 )
                 else -> state.copy(
@@ -816,9 +1158,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     penOpacity = preset.opacity,
                     activeFavouriteIndex = index,
                     activePopover = ActivePopover.NONE,
+                    selectedShapeId = null,
+                    editingShapeId = null,
                     selectedStrokeIds = emptySet(),
                     selectedTextIds = emptySet(),
                     selectedImageIds = emptySet(),
+                    selectedShapeIds = emptySet(),
                     selectionBoundsWorld = null
                 )
             }
@@ -935,7 +1280,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         if (undoStack.size >= 50) {
             undoStack.removeFirst()
         }
-        undoStack.addLast(BoardSnapshot(s.strokes, s.texts, s.images))
+        undoStack.addLast(BoardSnapshot(s.strokes, s.texts, s.images, s.shapes))
         redoStack.clear()
         updateHistoryFlags()
     }
@@ -953,16 +1298,18 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         if (undoStack.isEmpty()) return
         val current = _boardState.value
         val now = System.currentTimeMillis()
-        redoStack.addLast(BoardSnapshot(current.strokes, current.texts, current.images))
+        redoStack.addLast(BoardSnapshot(current.strokes, current.texts, current.images, current.shapes))
         val prev = undoStack.removeLast()
 
         // Track tombstones for items removed by undo and refresh timestamps for restored items
         val prevStrokeIds = prev.strokes.asSequence().map { it.id }.toHashSet()
         val prevTextIds = prev.texts.asSequence().map { it.id }.toHashSet()
         val prevImgIds = prev.images.asSequence().map { it.id }.toHashSet()
+        val prevShapeIds = prev.shapes.asSequence().map { it.id }.toHashSet()
         current.strokes.forEach { if (it.id !in prevStrokeIds) sessionDeletedItemIds[it.id] = now }
         current.texts.forEach { if (it.id !in prevTextIds) sessionDeletedItemIds[it.id] = now }
         current.images.forEach { if (it.id !in prevImgIds) sessionDeletedItemIds[it.id] = now }
+        current.shapes.forEach { if (it.id !in prevShapeIds) sessionDeletedItemIds[it.id] = now }
 
         val restoredStrokes = prev.strokes.map { s ->
             if (sessionDeletedItemIds.remove(s.id) != null) s.copy(updatedAt = now) else s
@@ -973,6 +1320,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val restoredImages = prev.images.map { img ->
             if (sessionDeletedItemIds.remove(img.id) != null) img.copy(updatedAt = now) else img
         }
+        val restoredShapes = prev.shapes.map { sh ->
+            if (sessionDeletedItemIds.remove(sh.id) != null) sh.copy(updatedAt = now) else sh
+        }
 
         isDirty = true
         _boardState.update {
@@ -980,13 +1330,18 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 strokes = restoredStrokes,
                 texts = restoredTexts,
                 images = restoredImages,
+                shapes = restoredShapes,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 selectedImageId = null,
+                selectedTextId = null,
                 editingTextId = null,
+                selectedShapeId = null,
+                editingShapeId = null,
                 selectedStrokeIds = emptySet(),
                 selectedTextIds = emptySet(),
                 selectedImageIds = emptySet(),
+                selectedShapeIds = emptySet(),
                 selectionBoundsWorld = null
             )
         }
@@ -997,15 +1352,17 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         if (redoStack.isEmpty()) return
         val current = _boardState.value
         val now = System.currentTimeMillis()
-        undoStack.addLast(BoardSnapshot(current.strokes, current.texts, current.images))
+        undoStack.addLast(BoardSnapshot(current.strokes, current.texts, current.images, current.shapes))
         val next = redoStack.removeLast()
 
         val nextStrokeIds = next.strokes.asSequence().map { it.id }.toHashSet()
         val nextTextIds = next.texts.asSequence().map { it.id }.toHashSet()
         val nextImgIds = next.images.asSequence().map { it.id }.toHashSet()
+        val nextShapeIds = next.shapes.asSequence().map { it.id }.toHashSet()
         current.strokes.forEach { if (it.id !in nextStrokeIds) sessionDeletedItemIds[it.id] = now }
         current.texts.forEach { if (it.id !in nextTextIds) sessionDeletedItemIds[it.id] = now }
         current.images.forEach { if (it.id !in nextImgIds) sessionDeletedItemIds[it.id] = now }
+        current.shapes.forEach { if (it.id !in nextShapeIds) sessionDeletedItemIds[it.id] = now }
 
         val restoredStrokes = next.strokes.map { s ->
             if (sessionDeletedItemIds.remove(s.id) != null) s.copy(updatedAt = now) else s
@@ -1016,6 +1373,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val restoredImages = next.images.map { img ->
             if (sessionDeletedItemIds.remove(img.id) != null) img.copy(updatedAt = now) else img
         }
+        val restoredShapes = next.shapes.map { sh ->
+            if (sessionDeletedItemIds.remove(sh.id) != null) sh.copy(updatedAt = now) else sh
+        }
 
         isDirty = true
         _boardState.update {
@@ -1023,13 +1383,18 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 strokes = restoredStrokes,
                 texts = restoredTexts,
                 images = restoredImages,
+                shapes = restoredShapes,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 selectedImageId = null,
+                selectedTextId = null,
                 editingTextId = null,
+                selectedShapeId = null,
+                editingShapeId = null,
                 selectedStrokeIds = emptySet(),
                 selectedTextIds = emptySet(),
                 selectedImageIds = emptySet(),
+                selectedShapeIds = emptySet(),
                 selectionBoundsWorld = null
             )
         }
@@ -1059,6 +1424,28 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 zoomScale = scale.coerceIn(0.20f, 6.0f),
                 panOffset = offset
+            )
+        }
+    }
+
+    /**
+     * Resets viewport zoom cleanly to 100% (1.0f) while keeping the world coordinate at
+     * [viewportCenterScreen] anchored in place.
+     */
+    fun resetZoomToDefault(viewportCenterScreen: Offset) {
+        _boardState.update { current ->
+            val s = current.zoomScale.coerceAtLeast(0.05f)
+            val worldAtCenter = Offset(
+                x = (viewportCenterScreen.x - current.panOffset.x) / s,
+                y = (viewportCenterScreen.y - current.panOffset.y) / s
+            )
+            val nextPan = Offset(
+                x = viewportCenterScreen.x - worldAtCenter.x,
+                y = viewportCenterScreen.y - worldAtCenter.y
+            )
+            current.copy(
+                zoomScale = 1f,
+                panOffset = nextPan
             )
         }
     }
@@ -1102,7 +1489,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
             }
-            ToolType.TEXT, ToolType.SELECT -> return
+            ToolType.TEXT, ToolType.SHAPE, ToolType.SELECT -> return
         }
 
         pushUndoSnapshot()
@@ -1169,6 +1556,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedTextIds = setOf(hitText.id),
                 images = s.images,
                 selectedImageIds = emptySet(),
+                shapes = s.shapes,
+                selectedShapeIds = emptySet(),
                 textLayouts = layoutsSnapshot
             )
             _boardState.update {
@@ -1176,10 +1565,13 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     selectedStrokeIds = emptySet(),
                     selectedTextIds = setOf(hitText.id),
                     selectedImageIds = emptySet(),
+                    selectedShapeIds = emptySet(),
                     selectionBoundsWorld = bounds,
                     selectedTextId = null,
                     editingTextId = null,
-                    selectedImageId = null
+                    selectedImageId = null,
+                    selectedShapeId = null,
+                    editingShapeId = null
                 )
             }
             return
@@ -1197,6 +1589,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedTextIds = emptySet(),
                 images = s.images,
                 selectedImageIds = emptySet(),
+                shapes = s.shapes,
+                selectedShapeIds = emptySet(),
                 textLayouts = layoutsSnapshot
             )
             _boardState.update {
@@ -1204,10 +1598,44 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     selectedStrokeIds = setOf(hitStroke.id),
                     selectedTextIds = emptySet(),
                     selectedImageIds = emptySet(),
+                    selectedShapeIds = emptySet(),
                     selectionBoundsWorld = bounds,
                     selectedTextId = null,
                     editingTextId = null,
-                    selectedImageId = null
+                    selectedImageId = null,
+                    selectedShapeId = null,
+                    editingShapeId = null
+                )
+            }
+            return
+        }
+
+        // Check shapes
+        val hitShape = s.shapes.lastOrNull { it.bounds().inflate(8f).contains(pt) }
+        if (hitShape != null) {
+            val bounds = CanvasSelectionHelper.computeSelectionBounds(
+                strokes = s.strokes,
+                selectedStrokeIds = emptySet(),
+                texts = s.texts,
+                selectedTextIds = emptySet(),
+                images = s.images,
+                selectedImageIds = emptySet(),
+                shapes = s.shapes,
+                selectedShapeIds = setOf(hitShape.id),
+                textLayouts = layoutsSnapshot
+            )
+            _boardState.update {
+                it.copy(
+                    selectedStrokeIds = emptySet(),
+                    selectedTextIds = emptySet(),
+                    selectedImageIds = emptySet(),
+                    selectedShapeIds = setOf(hitShape.id),
+                    selectionBoundsWorld = bounds,
+                    selectedTextId = null,
+                    editingTextId = null,
+                    selectedImageId = null,
+                    selectedShapeId = null,
+                    editingShapeId = null
                 )
             }
             return
@@ -1223,6 +1651,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedTextIds = emptySet(),
                 images = s.images,
                 selectedImageIds = setOf(hitImg.id),
+                shapes = s.shapes,
+                selectedShapeIds = emptySet(),
                 textLayouts = layoutsSnapshot
             )
             _boardState.update {
@@ -1230,10 +1660,13 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     selectedStrokeIds = emptySet(),
                     selectedTextIds = emptySet(),
                     selectedImageIds = setOf(hitImg.id),
+                    selectedShapeIds = emptySet(),
                     selectionBoundsWorld = bounds,
                     selectedTextId = null,
                     editingTextId = null,
-                    selectedImageId = null
+                    selectedImageId = null,
+                    selectedShapeId = null,
+                    editingShapeId = null
                 )
             }
             return
@@ -1244,7 +1677,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Commits a freeform lasso or rectangle marquee around handwritten strokes, partial typed text
-     * words/characters, or placed images. Automatically splits strokes or multi-word text boxes if
+     * words/characters, shapes, or placed images. Automatically splits strokes or multi-word text boxes if
      * only part was enclosed.
      */
     fun commitLassoSelection(lassoWorldPoints: List<Offset>) {
@@ -1260,6 +1693,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             strokes = s.strokes,
             texts = s.texts,
             images = s.images,
+            shapes = s.shapes,
             selectionMode = s.selectionMode,
             textLayouts = layoutsSnapshot,
             nowMs = now
@@ -1286,10 +1720,13 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedStrokeIds = partition.selectedStrokeIds,
                 selectedTextIds = partition.selectedTextIds,
                 selectedImageIds = partition.selectedImageIds,
+                selectedShapeIds = partition.selectedShapeIds,
                 selectionBoundsWorld = partition.selectionBoundsWorld,
                 selectedTextId = null,
                 editingTextId = null,
                 selectedImageId = null,
+                selectedShapeId = null,
+                editingShapeId = null,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = if (partition.replacedItemIds.isNotEmpty()) false else state.canRedo
             )
@@ -1301,7 +1738,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Translates all selected strokes, text parts, and images by [worldDelta].
+     * Translates all selected strokes, text parts, shapes, and images by [worldDelta].
      */
     fun moveLassoSelection(worldDelta: Offset) {
         if (worldDelta.x == 0f && worldDelta.y == 0f) return
@@ -1374,11 +1811,28 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            val movedShapes = if (state.selectedShapeIds.isEmpty()) {
+                state.shapes
+            } else {
+                state.shapes.map { sh ->
+                    if (sh.id in state.selectedShapeIds) {
+                        sh.copy(
+                            x = sh.x + worldDelta.x,
+                            y = sh.y + worldDelta.y,
+                            updatedAt = now
+                        )
+                    } else {
+                        sh
+                    }
+                }
+            }
+
             val nextBounds = state.selectionBoundsWorld?.translate(worldDelta.x, worldDelta.y)
             state.copy(
                 strokes = movedStrokes,
                 texts = movedTexts,
                 images = movedImages,
+                shapes = movedShapes,
                 selectionBoundsWorld = nextBounds,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = false
@@ -1398,6 +1852,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             textWorldLayouts.remove(it)
         }
         s.selectedImageIds.forEach { sessionDeletedItemIds[it] = now }
+        s.selectedShapeIds.forEach { sessionDeletedItemIds[it] = now }
         isDirty = true
 
         _boardState.update { state ->
@@ -1405,9 +1860,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 strokes = state.strokes.filterNot { it.id in state.selectedStrokeIds },
                 texts = state.texts.filterNot { it.id in state.selectedTextIds },
                 images = state.images.filterNot { it.id in state.selectedImageIds },
+                shapes = state.shapes.filterNot { it.id in state.selectedShapeIds },
                 selectedStrokeIds = emptySet(),
                 selectedTextIds = emptySet(),
                 selectedImageIds = emptySet(),
+                selectedShapeIds = emptySet(),
                 selectionBoundsWorld = null,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = false
@@ -1521,7 +1978,442 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         scheduleDebouncedSave()
     }
 
-    // --- Placed Images ---
+    // --- Shapes (with Built-In Centered Text Fields) ---
+
+    fun placeOrCreateShape(startWorld: Offset, endWorld: Offset?) {
+        val s = _boardState.value
+        val isTap = endWorld == null || hypot(endWorld.x - startWorld.x, endWorld.y - startWorld.y) < 16f
+        if (isTap) {
+            val hitExisting = s.shapes.lastOrNull {
+                it.bounds().inflate(6f).contains(startWorld)
+            }
+            if (hitExisting != null) {
+                _boardState.update {
+                    it.copy(
+                        selectedShapeId = hitExisting.id,
+                        editingShapeId = hitExisting.id,
+                        selectedTextId = null,
+                        editingTextId = null,
+                        selectedImageId = null,
+                        activeShapeKind = hitExisting.kind,
+                        shapeColor = hitExisting.strokeColorArgb,
+                        shapeStrokeWidth = hitExisting.strokeWidth,
+                        shapeFillAlpha = hitExisting.fillAlpha,
+                        shapeFontSize = hitExisting.fontSize,
+                        activePopover = ActivePopover.NONE
+                    )
+                }
+                return
+            }
+        }
+
+        val defaultW = if (s.activeShapeKind == ShapeKind.CIRCLE || s.activeShapeKind == ShapeKind.DIAMOND) 168f else 210f
+        val defaultH = if (s.activeShapeKind == ShapeKind.CIRCLE || s.activeShapeKind == ShapeKind.DIAMOND) 168f else 128f
+
+        val (x, y, w, h) = if (isTap || endWorld == null) {
+            listOf(
+                startWorld.x - defaultW * 0.5f,
+                startWorld.y - defaultH * 0.5f,
+                defaultW,
+                defaultH
+            )
+        } else {
+            val rawLeft = min(startWorld.x, endWorld.x)
+            val rawTop = min(startWorld.y, endWorld.y)
+            val rawW = max(96f, abs(endWorld.x - startWorld.x))
+            val rawH = max(64f, abs(endWorld.y - startWorld.y))
+            listOf(rawLeft, rawTop, rawW, rawH)
+        }
+
+        pushUndoSnapshot()
+        isDirty = true
+        val now = System.currentTimeMillis()
+        val newShape = ShapeItem(
+            id = UUID.randomUUID().toString(),
+            kind = s.activeShapeKind,
+            x = x,
+            y = y,
+            width = w,
+            height = h,
+            strokeColorArgb = s.shapeColor,
+            strokeWidth = s.shapeStrokeWidth,
+            fillAlpha = s.shapeFillAlpha,
+            text = "",
+            fontSize = s.shapeFontSize,
+            textColorArgb = s.shapeColor,
+            updatedAt = now
+        )
+        _boardState.update { state ->
+            state.copy(
+                shapes = state.shapes + newShape,
+                selectedShapeId = newShape.id,
+                editingShapeId = newShape.id,
+                selectedTextId = null,
+                editingTextId = null,
+                selectedImageId = null,
+                activePopover = ActivePopover.NONE,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
+    fun selectShape(id: String, startEditing: Boolean) {
+        _boardState.update { state ->
+            val target = state.shapes.find { it.id == id }
+            state.copy(
+                selectedShapeId = id,
+                editingShapeId = if (startEditing) id else state.editingShapeId,
+                selectedTextId = null,
+                editingTextId = null,
+                selectedImageId = null,
+                activePopover = ActivePopover.NONE,
+                activeShapeKind = target?.kind ?: state.activeShapeKind,
+                shapeColor = target?.strokeColorArgb ?: state.shapeColor,
+                shapeStrokeWidth = target?.strokeWidth ?: state.shapeStrokeWidth,
+                shapeFillAlpha = target?.fillAlpha ?: state.shapeFillAlpha,
+                shapeFontSize = target?.fontSize ?: state.shapeFontSize
+            )
+        }
+    }
+
+    fun updateShapeText(id: String, newText: String) {
+        val now = System.currentTimeMillis()
+        isDirty = true
+        _boardState.update { state ->
+            state.copy(
+                shapes = state.shapes.map {
+                    if (it.id == id) it.copy(text = newText, updatedAt = now) else it
+                }
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
+    fun moveShape(id: String, deltaWorld: Offset) {
+        if (deltaWorld.x == 0f && deltaWorld.y == 0f) return
+        val now = System.currentTimeMillis()
+        isDirty = true
+        _boardState.update { state ->
+            state.copy(
+                shapes = state.shapes.map { sh ->
+                    if (sh.id == id) {
+                        sh.copy(
+                            x = sh.x + deltaWorld.x,
+                            y = sh.y + deltaWorld.y,
+                            updatedAt = now
+                        )
+                    } else sh
+                }
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
+    fun resizeShape(id: String, widthDeltaWorld: Float, heightDeltaWorld: Float) {
+        if (widthDeltaWorld == 0f && heightDeltaWorld == 0f) return
+        val now = System.currentTimeMillis()
+        isDirty = true
+        _boardState.update { state ->
+            state.copy(
+                shapes = state.shapes.map { sh ->
+                    if (sh.id == id) {
+                        sh.copy(
+                            width = (sh.width + widthDeltaWorld).coerceIn(84f, 2400f),
+                            height = (sh.height + heightDeltaWorld).coerceIn(56f, 2400f),
+                            updatedAt = now
+                        )
+                    } else sh
+                }
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
+    fun deleteShape(id: String) {
+        pushUndoSnapshot()
+        sessionDeletedItemIds[id] = System.currentTimeMillis()
+        isDirty = true
+        _boardState.update { state ->
+            state.copy(
+                shapes = state.shapes.filterNot { it.id == id },
+                selectedShapeId = if (state.selectedShapeId == id) null else state.selectedShapeId,
+                editingShapeId = if (state.editingShapeId == id) null else state.editingShapeId,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
+    // --- Placed Images & Canvas Hold-to-Paste / Copy ---
+
+    fun copyCurrentSelection(context: Context, copiedMessage: String) {
+        val s = _boardState.value
+        val strokesToCopy = if (s.selectedStrokeIds.isNotEmpty()) {
+            s.strokes.filter { it.id in s.selectedStrokeIds }
+        } else {
+            emptyList()
+        }
+        val textsToCopy = when {
+            s.selectedTextIds.isNotEmpty() -> s.texts.filter { it.id in s.selectedTextIds && it.text.isNotBlank() }
+            s.selectedTextId != null -> s.texts.filter { it.id == s.selectedTextId && it.text.isNotBlank() }
+            else -> emptyList()
+        }
+        val imagesToCopy = when {
+            s.selectedImageIds.isNotEmpty() -> s.images.filter { it.id in s.selectedImageIds }
+            s.selectedImageId != null -> s.images.filter { it.id == s.selectedImageId }
+            else -> emptyList()
+        }
+        val shapesToCopy = when {
+            s.selectedShapeIds.isNotEmpty() -> s.shapes.filter { it.id in s.selectedShapeIds }
+            s.selectedShapeId != null -> s.shapes.filter { it.id == s.selectedShapeId }
+            else -> emptyList()
+        }
+
+        if (strokesToCopy.isEmpty() && textsToCopy.isEmpty() && imagesToCopy.isEmpty() && shapesToCopy.isEmpty()) return
+
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        val layoutsSnapshot = HashMap(textWorldLayouts)
+
+        strokesToCopy.forEach { st ->
+            val b = st.bounds()
+            minX = min(minX, b.left); minY = min(minY, b.top)
+            maxX = max(maxX, b.right); maxY = max(maxY, b.bottom)
+        }
+        textsToCopy.forEach { tx ->
+            val b = CanvasSelectionHelper.resolveTextBoxBounds(tx, layoutsSnapshot)
+            minX = min(minX, b.left); minY = min(minY, b.top)
+            maxX = max(maxX, b.right); maxY = max(maxY, b.bottom)
+        }
+        imagesToCopy.forEach { im ->
+            val b = im.bounds()
+            minX = min(minX, b.left); minY = min(minY, b.top)
+            maxX = max(maxX, b.right); maxY = max(maxY, b.bottom)
+        }
+        shapesToCopy.forEach { sh ->
+            val b = sh.bounds()
+            minX = min(minX, b.left); minY = min(minY, b.top)
+            maxX = max(maxX, b.right); maxY = max(maxY, b.bottom)
+        }
+
+        val center = if (minX.isFinite() && maxX.isFinite()) {
+            Offset((minX + maxX) * 0.5f, (minY + maxY) * 0.5f)
+        } else {
+            Offset.Zero
+        }
+
+        // Also mirror selected text (including text inside shapes) into Android ClipboardManager
+        val combinedTextLines = textsToCopy.map { it.text } + shapesToCopy.mapNotNull { it.text.takeIf(String::isNotBlank) }
+        if (combinedTextLines.isNotEmpty()) {
+            try {
+                val joinedText = combinedTextLines.joinToString("\n")
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Slate Note", joinedText))
+            } catch (_: Exception) {
+            }
+        }
+
+        internalClipboardSnapshot = BoardSnapshot(
+            strokes = strokesToCopy,
+            texts = textsToCopy,
+            images = imagesToCopy,
+            shapes = shapesToCopy
+        )
+        internalClipboardCenterWorld = center
+        internalClipboardCopiedAtMs = System.currentTimeMillis() + 5L
+        showToast(copiedMessage)
+    }
+
+    /**
+     * Pastes clipboard content at [targetWorld] when the user holds on the drawing space and taps Paste
+     * (or uses the top-right Paste action):
+     * 1. If a newer internal board selection (strokes/text/images) was copied, duplicates it at [targetWorld].
+     * 2. Else if Android ClipboardManager contains an image Uri, imports & places it at [targetWorld].
+     * 3. Else if Android ClipboardManager contains text, places a new TextBoxItem at [targetWorld].
+     * 4. Else falls back to internal board clipboard if available, or shows [emptyMessage].
+     */
+    fun pasteAtWorldPosition(
+        context: Context,
+        targetWorld: Offset,
+        emptyMessage: String
+    ) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val primaryClip = clipboard?.primaryClip
+        val sysTimestamp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && primaryClip != null) {
+            primaryClip.description?.timestamp ?: 0L
+        } else {
+            0L
+        }
+
+        val internalSnap = internalClipboardSnapshot
+        if (internalSnap != null && (primaryClip == null || internalClipboardCopiedAtMs >= sysTimestamp)) {
+            pasteInternalSnapshotAt(internalSnap, internalClipboardCenterWorld, targetWorld)
+            return
+        }
+
+        if (primaryClip != null) {
+            // 1. Check for image URI on system clipboard
+            for (i in 0 until primaryClip.itemCount) {
+                val uri = primaryClip.getItemAt(i).uri
+                if (uri != null) {
+                    val mime = try {
+                        context.contentResolver.getType(uri)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (mime == null || mime.startsWith("image/")) {
+                        importImageUri(uri, targetWorld)
+                        return
+                    }
+                }
+            }
+
+            // 2. Check for plain/coerced text on system clipboard
+            for (i in 0 until primaryClip.itemCount) {
+                val rawText = try {
+                    primaryClip.getItemAt(i).coerceToText(context)?.toString()
+                } catch (_: Exception) {
+                    null
+                }
+                val cleanText = rawText?.trim()
+                if (!cleanText.isNullOrEmpty()) {
+                    pasteTextAtWorld(cleanText, targetWorld)
+                    return
+                }
+            }
+        }
+
+        if (internalSnap != null) {
+            pasteInternalSnapshotAt(internalSnap, internalClipboardCenterWorld, targetWorld)
+            return
+        }
+
+        showToast(emptyMessage)
+    }
+
+    fun pasteTextAtWorld(text: String, targetWorld: Offset) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        pushUndoSnapshot()
+        isDirty = true
+        val now = System.currentTimeMillis()
+        val s = _boardState.value
+        val newBox = TextBoxItem(
+            id = UUID.randomUUID().toString(),
+            text = clean,
+            x = targetWorld.x - 36f,
+            y = targetWorld.y - s.textSize * 0.65f,
+            fontSize = s.textSize,
+            scale = 1f,
+            colorArgb = s.textColor,
+            updatedAt = now
+        )
+        _boardState.update { state ->
+            state.copy(
+                texts = state.texts.filter { it.text.isNotBlank() } + newBox,
+                selectedTextId = newBox.id,
+                editingTextId = null,
+                selectedImageId = null,
+                activePopover = ActivePopover.NONE,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
+    private fun pasteInternalSnapshotAt(
+        snapshot: BoardSnapshot,
+        sourceCenter: Offset,
+        targetWorld: Offset
+    ) {
+        pushUndoSnapshot()
+        isDirty = true
+        val now = System.currentTimeMillis()
+        val dx = targetWorld.x - sourceCenter.x
+        val dy = targetWorld.y - sourceCenter.y
+
+        val newStrokes = snapshot.strokes.map { st ->
+            st.copy(
+                id = UUID.randomUUID().toString(),
+                points = st.points.map { pt -> pt.copy(x = pt.x + dx, y = pt.y + dy) },
+                updatedAt = now
+            )
+        }
+        val newTexts = snapshot.texts.map { tx ->
+            tx.copy(
+                id = UUID.randomUUID().toString(),
+                x = tx.x + dx,
+                y = tx.y + dy,
+                updatedAt = now
+            )
+        }
+        val newImages = snapshot.images.map { im ->
+            im.copy(
+                id = UUID.randomUUID().toString(),
+                x = im.x + dx,
+                y = im.y + dy,
+                updatedAt = now
+            )
+        }
+        val newShapes = snapshot.shapes.map { sh ->
+            sh.copy(
+                id = UUID.randomUUID().toString(),
+                x = sh.x + dx,
+                y = sh.y + dy,
+                updatedAt = now
+            )
+        }
+
+        val selStrokeIds = newStrokes.map { it.id }.toSet()
+        val selTextIds = newTexts.map { it.id }.toSet()
+        val selImageIds = newImages.map { it.id }.toSet()
+        val selShapeIds = newShapes.map { it.id }.toSet()
+
+        _boardState.update { state ->
+            val updatedStrokes = state.strokes + newStrokes
+            val updatedTexts = state.texts.filter { it.text.isNotBlank() } + newTexts
+            val updatedImages = state.images + newImages
+            val updatedShapes = state.shapes + newShapes
+            val pastedBounds = CanvasSelectionHelper.computeSelectionBounds(
+                strokes = updatedStrokes,
+                selectedStrokeIds = selStrokeIds,
+                texts = updatedTexts,
+                selectedTextIds = selTextIds,
+                images = updatedImages,
+                selectedImageIds = selImageIds,
+                shapes = updatedShapes,
+                selectedShapeIds = selShapeIds,
+                textLayouts = emptyMap()
+            )
+            state.copy(
+                strokes = updatedStrokes,
+                texts = updatedTexts,
+                images = updatedImages,
+                shapes = updatedShapes,
+                activeTool = ToolType.SELECT,
+                selectedStrokeIds = selStrokeIds,
+                selectedTextIds = selTextIds,
+                selectedImageIds = selImageIds,
+                selectedShapeIds = selShapeIds,
+                selectionBoundsWorld = pastedBounds,
+                selectedImageId = null,
+                selectedTextId = null,
+                editingTextId = null,
+                selectedShapeId = null,
+                editingShapeId = null,
+                activePopover = ActivePopover.NONE,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false
+            )
+        }
+        scheduleDebouncedSave()
+    }
 
     fun importImageUri(uri: Uri, viewportCenterWorld: Offset) {
         viewModelScope.launch {
@@ -1563,6 +2455,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedImageId = item.id,
                 selectedTextId = null,
                 editingTextId = null,
+                selectedShapeId = null,
+                editingShapeId = null,
                 activePopover = ActivePopover.NONE
             )
         }
@@ -1575,6 +2469,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 selectedImageId = id,
                 selectedTextId = if (id != null) null else it.selectedTextId,
                 editingTextId = if (id != null) null else it.editingTextId,
+                selectedShapeId = if (id != null) null else it.selectedShapeId,
+                editingShapeId = if (id != null) null else it.editingShapeId,
                 activePopover = ActivePopover.NONE
             )
         }
@@ -1641,7 +2537,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 updatedAt = System.currentTimeMillis(),
                 strokes = s.strokes,
                 texts = s.texts.filter { it.text.isNotBlank() },
-                images = s.images
+                images = s.images,
+                shapes = s.shapes
             )
             val uri = repository.exportBoardToShareUri(
                 document = doc,
