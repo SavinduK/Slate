@@ -19,6 +19,7 @@ import com.savindu.slate.model.BoardSnapshot
 import com.savindu.slate.model.DefaultFavourites
 import com.savindu.slate.model.DriveSyncUiState
 import com.savindu.slate.model.EraserMode
+import com.savindu.slate.model.PageTemplate
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.SelectionMode
 import com.savindu.slate.model.ShapeItem
@@ -56,7 +57,9 @@ enum class ActivePopover {
     TEXT,
     SHAPE,
     IMPORT_MENU,
-    SHARE_MENU
+    SHARE_MENU,
+    TEMPLATE_MENU,
+    BOARD_SETTINGS
 }
 
 data class HomeUiState(
@@ -204,6 +207,11 @@ data class BoardUiState(
     val isActivelyDrawing: Boolean = false,
     val fingerDraws: Boolean = false,
 
+    // Page template & separate axis scroll locks
+    val pageTemplate: PageTemplate = PageTemplate.BLANK,
+    val lockHorizontalScroll: Boolean = false,
+    val lockVerticalScroll: Boolean = false,
+
     // Viewport pan & zoom
     val zoomScale: Float = 1f,
     val panOffset: Offset = Offset.Zero,
@@ -270,6 +278,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private var openDocTitleUpdatedAt: Long = 0L
     private var openDocFolderId: String? = null
     private var openDocFolderUpdatedAt: Long = 0L
+    private var openDocPageTemplate: PageTemplate = PageTemplate.BLANK
+    private var openDocTemplateUpdatedAt: Long = 0L
 
     // Internal rich board clipboard (strokes, text boxes, placed images) for Hold -> Copy / Paste
     private var internalClipboardSnapshot: BoardSnapshot? = null
@@ -300,6 +310,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     favourites = prefs.favourites,
                     activeFavouriteIndex = prefs.activeFavouriteIndex,
                     fingerDraws = prefs.handDrawEnabled,
+                    lockHorizontalScroll = prefs.lockHorizontalScroll,
+                    lockVerticalScroll = prefs.lockVerticalScroll,
                     penColor = defaultInk,
                     textColor = defaultInk,
                     shapeColor = defaultInk
@@ -514,6 +526,30 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         persistPrefs()
     }
 
+    fun toggleHorizontalScrollLock() {
+        _boardState.update { it.copy(lockHorizontalScroll = !it.lockHorizontalScroll) }
+        persistPrefs()
+    }
+
+    fun toggleVerticalScrollLock() {
+        _boardState.update { it.copy(lockVerticalScroll = !it.lockVerticalScroll) }
+        persistPrefs()
+    }
+
+    fun setPageTemplate(template: PageTemplate) {
+        val now = System.currentTimeMillis()
+        openDocPageTemplate = template
+        openDocTemplateUpdatedAt = now
+        isDirty = true
+        _boardState.update {
+            it.copy(
+                pageTemplate = template,
+                activePopover = ActivePopover.NONE
+            )
+        }
+        scheduleDebouncedSave()
+    }
+
     private fun persistPrefs() {
         val b = _boardState.value
         val h = _homeState.value
@@ -523,7 +559,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     darkModeOverride = h.darkMode,
                     favourites = b.favourites,
                     activeFavouriteIndex = b.activeFavouriteIndex,
-                    handDrawEnabled = h.handDrawEnabled
+                    handDrawEnabled = h.handDrawEnabled,
+                    lockHorizontalScroll = b.lockHorizontalScroll,
+                    lockVerticalScroll = b.lockVerticalScroll
                 )
             )
         }
@@ -708,6 +746,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             openDocTitleUpdatedAt = doc.titleUpdatedAt
             openDocFolderId = doc.folderId
             openDocFolderUpdatedAt = doc.folderUpdatedAt
+            openDocPageTemplate = doc.pageTemplate
+            openDocTemplateUpdatedAt = doc.templateUpdatedAt
             isDirty = false
 
             val isDark = _homeState.value.darkMode
@@ -721,6 +761,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     texts = doc.texts,
                     images = doc.images,
                     shapes = doc.shapes,
+                    pageTemplate = doc.pageTemplate,
                     activePopover = ActivePopover.NONE,
                     selectedTextId = null,
                     editingTextId = null,
@@ -825,13 +866,17 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             titleUpdatedAt = openDocTitleUpdatedAt,
             deletedItemIds = HashMap(sessionDeletedItemIds),
             folderId = openDocFolderId,
-            folderUpdatedAt = openDocFolderUpdatedAt
+            folderUpdatedAt = openDocFolderUpdatedAt,
+            pageTemplate = s.pageTemplate,
+            templateUpdatedAt = openDocTemplateUpdatedAt
         )
         val saved = repository.saveSlate(doc, isDarkCanvas = _homeState.value.darkMode)
         openDocVersion = saved.version
         openDocTitleUpdatedAt = saved.titleUpdatedAt
         openDocFolderId = saved.folderId
         openDocFolderUpdatedAt = saved.folderUpdatedAt
+        openDocPageTemplate = saved.pageTemplate
+        openDocTemplateUpdatedAt = saved.templateUpdatedAt
         sessionDeletedItemIds.clear()
         sessionDeletedItemIds.putAll(saved.deletedItemIds)
         isDirty = false
@@ -1420,10 +1465,14 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateViewport(scale: Float, offset: Offset) {
-        _boardState.update {
-            it.copy(
-                zoomScale = scale.coerceIn(0.20f, 6.0f),
-                panOffset = offset
+        _boardState.update { current ->
+            val clampedScale = scale.coerceIn(0.20f, 6.0f)
+            val isPurePan = abs(clampedScale - current.zoomScale) < 0.0005f
+            val nextX = if (current.lockHorizontalScroll && isPurePan) current.panOffset.x else offset.x
+            val nextY = if (current.lockVerticalScroll && isPurePan) current.panOffset.y else offset.y
+            current.copy(
+                zoomScale = clampedScale,
+                panOffset = Offset(nextX, nextY)
             )
         }
     }
@@ -2538,7 +2587,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 strokes = s.strokes,
                 texts = s.texts.filter { it.text.isNotBlank() },
                 images = s.images,
-                shapes = s.shapes
+                shapes = s.shapes,
+                pageTemplate = s.pageTemplate,
+                templateUpdatedAt = openDocTemplateUpdatedAt
             )
             val uri = repository.exportBoardToShareUri(
                 document = doc,

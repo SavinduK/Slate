@@ -25,6 +25,16 @@ enum class SelectionMode {
     FREEFORM, RECTANGLE
 }
 
+enum class PageTemplate {
+    BLANK,
+    RULED,
+    SQUARE_GRID,
+    DOT_GRID,
+    CORNELL,
+    TWO_COLUMN,
+    CHECKLIST
+}
+
 enum class SyncStatus {
     SIGNED_OUT,
     SYNCED,
@@ -213,7 +223,9 @@ data class SlateDocument(
     val titleUpdatedAt: Long = updatedAt,
     val deletedItemIds: Map<String, Long> = emptyMap(),
     val folderId: String? = null,
-    val folderUpdatedAt: Long = 0L
+    val folderUpdatedAt: Long = 0L,
+    val pageTemplate: PageTemplate = PageTemplate.BLANK,
+    val templateUpdatedAt: Long = 0L
 ) {
     fun contentBounds(): Rect? {
         var minX = Float.POSITIVE_INFINITY

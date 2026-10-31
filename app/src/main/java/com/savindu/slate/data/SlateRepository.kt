@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.savindu.slate.model.DefaultFavourites
+import com.savindu.slate.model.PageTemplate
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.ShapeKind
@@ -70,6 +71,7 @@ class SlateRepository(private val context: Context) {
         private const val FORMAT_VERSION_V2 = 2
         private const val FORMAT_VERSION_V3 = 3
         private const val FORMAT_VERSION_V4 = 4
+        private const val FORMAT_VERSION_V5 = 5
         private const val PREFS_MAGIC = 0x53505246 // "SPRF"
         private const val FOLDERS_MAGIC = 0x53464C44 // "SFLD"
         private const val FOLDERS_VERSION = 1
@@ -117,7 +119,7 @@ class SlateRepository(private val context: Context) {
 
         private fun writeDocumentStream(out: DataOutputStream, doc: SlateDocument) {
             out.writeInt(MAGIC)
-            out.writeInt(FORMAT_VERSION_V4)
+            out.writeInt(FORMAT_VERSION_V5)
             out.writeUTF(doc.id)
             out.writeUTF(doc.title)
             out.writeLong(doc.updatedAt)
@@ -203,12 +205,16 @@ class SlateRepository(private val context: Context) {
                 out.writeLong(sh.textColorArgb)
                 out.writeLong(sh.updatedAt)
             }
+
+            // V5 Page Template Trailer: template name + CRDT LWW timestamp
+            out.writeUTF(doc.pageTemplate.name)
+            out.writeLong(doc.templateUpdatedAt)
         }
 
         private fun readDocumentStream(inp: DataInputStream): SlateDocument? {
             if (inp.readInt() != MAGIC) return null
             val formatVersion = inp.readInt()
-            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V4) return null
+            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V5) return null
 
             val docId = inp.readUTF()
             val title = inp.readUTF()
@@ -370,6 +376,23 @@ class SlateRepository(private val context: Context) {
                 }
             }
 
+            var pageTemplate = PageTemplate.BLANK
+            var templateUpdatedAt = 0L
+            if (formatVersion >= FORMAT_VERSION_V5) {
+                try {
+                    val tmplName = inp.readUTF()
+                    pageTemplate = try {
+                        PageTemplate.valueOf(tmplName)
+                    } catch (_: Exception) {
+                        PageTemplate.BLANK
+                    }
+                    templateUpdatedAt = inp.readLong()
+                } catch (_: Exception) {
+                    pageTemplate = PageTemplate.BLANK
+                    templateUpdatedAt = 0L
+                }
+            }
+
             return SlateDocument(
                 id = docId,
                 title = title,
@@ -382,7 +405,9 @@ class SlateRepository(private val context: Context) {
                 titleUpdatedAt = titleUpdatedAt,
                 deletedItemIds = tombstones,
                 folderId = folderId,
-                folderUpdatedAt = folderUpdatedAt
+                folderUpdatedAt = folderUpdatedAt,
+                pageTemplate = pageTemplate,
+                templateUpdatedAt = templateUpdatedAt
             )
         }
 
@@ -400,7 +425,9 @@ class SlateRepository(private val context: Context) {
         val darkModeOverride: Boolean?, // null = follow system, true = dark, false = light
         val favourites: List<ToolPreset>,
         val activeFavouriteIndex: Int,
-        val handDrawEnabled: Boolean = false
+        val handDrawEnabled: Boolean = false,
+        val lockHorizontalScroll: Boolean = false,
+        val lockVerticalScroll: Boolean = false
     )
 
     private fun resolveExistingSlateFileUnlocked(slateId: String): File? {
@@ -496,6 +523,16 @@ class SlateRepository(private val context: Context) {
                     } catch (_: Exception) {
                         false
                     }
+                    val lockHorizontal = try {
+                        if (inp.available() > 0) inp.readBoolean() else false
+                    } catch (_: Exception) {
+                        false
+                    }
+                    val lockVertical = try {
+                        if (inp.available() > 0) inp.readBoolean() else false
+                    } catch (_: Exception) {
+                        false
+                    }
                     val validFavs = if (rawCount in 0..12) favs else DefaultFavourites
                     val safeIdx = if (validFavs.isEmpty()) {
                         -1
@@ -506,7 +543,9 @@ class SlateRepository(private val context: Context) {
                         darkModeOverride = darkOverride,
                         favourites = validFavs,
                         activeFavouriteIndex = safeIdx,
-                        handDrawEnabled = handDraw
+                        handDrawEnabled = handDraw,
+                        lockHorizontalScroll = lockHorizontal,
+                        lockVerticalScroll = lockVertical
                     )
                 }
             } catch (_: Exception) {
@@ -537,6 +576,8 @@ class SlateRepository(private val context: Context) {
                         out.writeFloat(f.opacity)
                     }
                     out.writeBoolean(prefs.handDrawEnabled)
+                    out.writeBoolean(prefs.lockHorizontalScroll)
+                    out.writeBoolean(prefs.lockVerticalScroll)
                 }
                 tmp.renameTo(prefsFile)
             } catch (_: Exception) {
@@ -962,6 +1003,18 @@ class SlateRepository(private val context: Context) {
                         (hashedDoc.folderId ?: prevDoc?.folderId) to max(hashedDoc.folderUpdatedAt, prevDoc?.folderUpdatedAt ?: 0L)
                 }
 
+                // Preserve existing page template when caller didn't explicitly modify pageTemplate
+                val (resolvedTemplate, resolvedTemplateTs) = when {
+                    hashedDoc.templateUpdatedAt > (prevDoc?.templateUpdatedAt ?: 0L) ->
+                        hashedDoc.pageTemplate to hashedDoc.templateUpdatedAt
+                    prevDoc != null && prevDoc.templateUpdatedAt > 0L ->
+                        prevDoc.pageTemplate to prevDoc.templateUpdatedAt
+                    hashedDoc.pageTemplate != PageTemplate.BLANK ->
+                        hashedDoc.pageTemplate to max(now, hashedDoc.templateUpdatedAt)
+                    else ->
+                        (prevDoc?.pageTemplate ?: PageTemplate.BLANK) to max(hashedDoc.templateUpdatedAt, prevDoc?.templateUpdatedAt ?: 0L)
+                }
+
                 hashedDoc.copy(
                     updatedAt = now,
                     strokes = activeStrokes,
@@ -972,7 +1025,9 @@ class SlateRepository(private val context: Context) {
                     titleUpdatedAt = nextTitleTs,
                     deletedItemIds = mergedTombstones,
                     folderId = resolvedFolderId,
-                    folderUpdatedAt = resolvedFolderTs
+                    folderUpdatedAt = resolvedFolderTs,
+                    pageTemplate = resolvedTemplate,
+                    templateUpdatedAt = resolvedTemplateTs
                 )
             }
 
@@ -1047,7 +1102,12 @@ class SlateRepository(private val context: Context) {
             legacyThumb.delete()
         }
 
-        if (doc.strokes.isEmpty() && doc.texts.isEmpty() && doc.images.isEmpty() && doc.shapes.isEmpty()) {
+        if (doc.strokes.isEmpty() &&
+            doc.texts.isEmpty() &&
+            doc.images.isEmpty() &&
+            doc.shapes.isEmpty() &&
+            doc.pageTemplate == PageTemplate.BLANK
+        ) {
             if (canonicalThumb.exists()) canonicalThumb.delete()
             return
         }

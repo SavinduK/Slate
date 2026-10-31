@@ -140,6 +140,15 @@ object SlateCrdtMerger {
         val mergedFolderId = if (chooseRemoteFolder) remote.folderId else local.folderId
         val mergedFolderTs = max(local.folderUpdatedAt, remote.folderUpdatedAt)
 
+        // 7. Merge Page Template (LWW by templateUpdatedAt with deterministic tie-breaker)
+        val chooseRemoteTemplate = when {
+            remote.templateUpdatedAt > local.templateUpdatedAt -> true
+            remote.templateUpdatedAt < local.templateUpdatedAt -> false
+            else -> remote.pageTemplate.name > local.pageTemplate.name
+        }
+        val mergedTemplate = if (chooseRemoteTemplate) remote.pageTemplate else local.pageTemplate
+        val mergedTemplateTs = max(local.templateUpdatedAt, remote.templateUpdatedAt)
+
         val mergedVersion = max(local.version, remote.version) + 1L
         val mergedUpdatedAt = max(local.updatedAt, remote.updatedAt)
 
@@ -155,7 +164,9 @@ object SlateCrdtMerger {
             titleUpdatedAt = mergedTitleTs,
             deletedItemIds = mergedTombstones,
             folderId = mergedFolderId,
-            folderUpdatedAt = mergedFolderTs
+            folderUpdatedAt = mergedFolderTs,
+            pageTemplate = mergedTemplate,
+            templateUpdatedAt = mergedTemplateTs
         )
     }
 
@@ -193,6 +204,7 @@ object SlateCrdtMerger {
     fun hasContentDifference(a: SlateDocument, b: SlateDocument): Boolean {
         if (a.title != b.title) return true
         if (a.folderId != b.folderId) return true
+        if (a.pageTemplate != b.pageTemplate) return true
         if (a.strokes.size != b.strokes.size) return true
         if (a.texts.size != b.texts.size) return true
         if (a.images.size != b.images.size) return true

@@ -119,4 +119,24 @@
     <string name="expand_folder">Expand folder</string>
     <string name="collapse_folder">Collapse folder</string>
     <string name="no_folders_yet">No folders yet • Tap + to create one</string>
+
+    <!-- Board Settings, Page Templates & Scroll Locks -->
+    <string name="board_settings_title">Slate Settings</string>
+    <string name="action_new_note">New note</string>
+    <string name="action_page_template">Page template</string>
+    <string name="page_templates_title">Page Templates</string>
+    <string name="templates_section_standard">Standard</string>
+    <string name="templates_section_special">Note-taking</string>
+    <string name="template_blank">Blank</string>
+    <string name="template_ruled">Normal ruled</string>
+    <string name="template_square_grid">Square ruled</string>
+    <string name="template_dots">Dots</string>
+    <string name="template_cornell">Cornell notes</string>
+    <string name="template_two_column">Two-column</string>
+    <string name="template_checklist">Checklist</string>
+    <string name="scroll_lock_section">Scroll Lock</string>
+    <string name="lock_horizontal_scroll">Horizontal scroll lock</string>
+    <string name="lock_vertical_scroll">Vertical scroll lock</string>
+    <string name="scroll_status_locked">Locked</string>
+    <string name="scroll_status_unlocked">Off</string>
 </resources>

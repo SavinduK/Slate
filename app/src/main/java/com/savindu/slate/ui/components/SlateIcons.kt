@@ -66,7 +66,10 @@ enum class SlateIconType {
     NOTEBOOK,
     FOLDER_FILLED,
     FOLDERS_STACK,
-    CHEVRON_DOWN
+    CHEVRON_DOWN,
+    TEMPLATE,
+    LOCK_HORIZONTAL,
+    LOCK_VERTICAL
 }
 
 /**
@@ -140,6 +143,9 @@ fun SlateVectorIcon(
             SlateIconType.FOLDER_FILLED -> drawFolderFilled(w, h, tint)
             SlateIconType.FOLDERS_STACK -> drawFoldersStack(w, h, tint, stroke)
             SlateIconType.CHEVRON_DOWN -> drawChevronDown(w, h, tint, stroke)
+            SlateIconType.TEMPLATE -> drawTemplateIcon(w, h, tint, stroke)
+            SlateIconType.LOCK_HORIZONTAL -> drawLockHorizontal(w, h, tint, stroke)
+            SlateIconType.LOCK_VERTICAL -> drawLockVertical(w, h, tint, stroke)
         }
     }
 }
@@ -946,4 +952,140 @@ private fun DrawScope.drawChevronDown(w: Float, h: Float, tint: Color, stroke: S
         lineTo(w * 0.73f, h * 0.38f)
     }
     drawPath(path, tint, style = stroke)
+}
+
+private fun DrawScope.drawTemplateIcon(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Crisp note page outline with Cornell/grid guide lines inside
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.18f, h * 0.14f),
+        size = Size(w * 0.64f, h * 0.72f),
+        cornerRadius = CornerRadius(w * 0.11f, w * 0.11f),
+        style = stroke
+    )
+    // Header horizontal rule
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.19f, h * 0.33f),
+        end = Offset(w * 0.81f, h * 0.33f),
+        strokeWidth = stroke.width * 0.90f,
+        cap = StrokeCap.Round
+    )
+    // Left margin / cue vertical divider
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.38f, h * 0.33f),
+        end = Offset(w * 0.38f, h * 0.85f),
+        strokeWidth = stroke.width * 0.85f,
+        cap = StrokeCap.Round
+    )
+    // Subtle ruled lines on right side
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.47f, h * 0.50f),
+        end = Offset(w * 0.72f, h * 0.50f),
+        strokeWidth = stroke.width * 0.85f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.47f, h * 0.67f),
+        end = Offset(w * 0.72f, h * 0.67f),
+        strokeWidth = stroke.width * 0.85f,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawLockHorizontal(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Horizontal axis arrows + center vertical lock bar
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.14f, h * 0.50f),
+        end = Offset(w * 0.37f, h * 0.50f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    val leftHead = Path().apply {
+        moveTo(w * 0.26f, h * 0.36f)
+        lineTo(w * 0.13f, h * 0.50f)
+        lineTo(w * 0.26f, h * 0.64f)
+    }
+    drawPath(leftHead, tint, style = stroke)
+
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.63f, h * 0.50f),
+        end = Offset(w * 0.86f, h * 0.50f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    val rightHead = Path().apply {
+        moveTo(w * 0.74f, h * 0.36f)
+        lineTo(w * 0.87f, h * 0.50f)
+        lineTo(w * 0.74f, h * 0.64f)
+    }
+    drawPath(rightHead, tint, style = stroke)
+
+    // Center padlock body
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.40f, h * 0.44f),
+        size = Size(w * 0.20f, h * 0.22f),
+        cornerRadius = CornerRadius(w * 0.04f, w * 0.04f),
+        style = stroke
+    )
+    val shackle = Path().apply {
+        moveTo(w * 0.44f, h * 0.44f)
+        lineTo(w * 0.44f, h * 0.36f)
+        quadraticTo(w * 0.50f, h * 0.28f, w * 0.56f, h * 0.36f)
+        lineTo(w * 0.56f, h * 0.44f)
+    }
+    drawPath(shackle, tint, style = stroke)
+}
+
+private fun DrawScope.drawLockVertical(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Vertical axis arrows + center padlock
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.50f, h * 0.13f),
+        end = Offset(w * 0.50f, h * 0.33f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    val topHead = Path().apply {
+        moveTo(w * 0.36f, h * 0.25f)
+        lineTo(w * 0.50f, h * 0.12f)
+        lineTo(w * 0.64f, h * 0.25f)
+    }
+    drawPath(topHead, tint, style = stroke)
+
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.50f, h * 0.69f),
+        end = Offset(w * 0.50f, h * 0.87f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    val bottomHead = Path().apply {
+        moveTo(w * 0.36f, h * 0.75f)
+        lineTo(w * 0.50f, h * 0.88f)
+        lineTo(w * 0.64f, h * 0.75f)
+    }
+    drawPath(bottomHead, tint, style = stroke)
+
+    // Center padlock body
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.39f, h * 0.45f),
+        size = Size(w * 0.22f, h * 0.19f),
+        cornerRadius = CornerRadius(w * 0.04f, w * 0.04f),
+        style = stroke
+    )
+    val shackle = Path().apply {
+        moveTo(w * 0.44f, h * 0.45f)
+        lineTo(w * 0.44f, h * 0.39f)
+        quadraticTo(w * 0.50f, h * 0.33f, w * 0.56f, h * 0.39f)
+        lineTo(w * 0.56f, h * 0.45f)
+    }
+    drawPath(shackle, tint, style = stroke)
 }

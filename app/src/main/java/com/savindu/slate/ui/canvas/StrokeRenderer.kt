@@ -29,6 +29,7 @@ import com.savindu.slate.model.SlateDocument
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.ToolType
+import com.savindu.slate.ui.board.PageTemplateRenderer
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -546,6 +547,16 @@ object StrokeRenderer {
         canvas.save()
         canvas.scale(scale, scale)
         canvas.translate(-padded.left, -padded.top)
+
+        // 0. Page Template (rendered on solid-background PNG exports & thumbnails; omitted on transparent PNGs)
+        if (solidBackgroundColorArgb != null) {
+            PageTemplateRenderer.drawAndroidPageTemplate(
+                canvas = canvas,
+                template = document.pageTemplate,
+                worldBounds = padded,
+                isDarkCanvas = isDarkCanvas
+            )
+        }
 
         val imgPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
 

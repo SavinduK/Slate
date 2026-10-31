@@ -113,6 +113,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.savindu.slate.model.EraserMode
+import com.savindu.slate.ui.board.PageTemplateRenderer.drawComposePageTemplate
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.SelectionMode
 import com.savindu.slate.model.ShapeItem
@@ -524,15 +525,23 @@ fun BoardScreen(
                                                 longPressEligible = false
                                             }
 
+                                            val effectivePanDelta = Offset(
+                                                x = if (currentState.lockHorizontalScroll) 0f else panDelta.x,
+                                                y = if (currentState.lockVerticalScroll) 0f else panDelta.y
+                                            )
                                             var newScale = currentState.zoomScale
-                                            var newOffset = currentState.panOffset + panDelta
+                                            var newOffset = currentState.panOffset + effectivePanDelta
 
                                             if (span != null && prevSpan != null && prevSpan!! > 8f) {
                                                 val zoomFactor = span / prevSpan!!
                                                 if (kotlin.math.abs(zoomFactor - 1f) > 0.002f) {
                                                     val clampedScale = (newScale * zoomFactor).coerceIn(0.20f, 6.0f)
                                                     val actualZoom = clampedScale / newScale
-                                                    newOffset = centroid - (centroid - newOffset) * actualZoom
+                                                    val zoomPivot = Offset(
+                                                        x = if (currentState.lockHorizontalScroll) size.width / 2f else centroid.x,
+                                                        y = if (currentState.lockVerticalScroll) size.height / 2f else centroid.y
+                                                    )
+                                                    newOffset = zoomPivot - (zoomPivot - newOffset) * actualZoom
                                                     newScale = clampedScale
                                                     totalMovementPx += kotlin.math.abs(span - prevSpan!!)
                                                     if (totalMovementPx > longPressSlopPx) {
@@ -758,6 +767,14 @@ fun BoardScreen(
                             }
                         }
                 ) {
+                    // Layer 0: Infinite World-Space Page Template (Ruled, Square Grid, Dots, Cornell, Two-Column, Checklist)
+                    drawComposePageTemplate(
+                        template = uiState.pageTemplate,
+                        zoomScale = uiState.zoomScale,
+                        panOffset = uiState.panOffset,
+                        isDarkCanvas = palette.isDark
+                    )
+
                     // Layer A: Placed Images & Geometric Shapes
                     withTransform({
                         translate(uiState.panOffset.x, uiState.panOffset.y)
@@ -1189,12 +1206,8 @@ fun BoardScreen(
                                 onUndoClick = viewModel::undo,
                                 onRedoClick = viewModel::redo,
                                 onImportClick = { viewModel.togglePopover(ActivePopover.IMPORT_MENU) },
-                                onShareClick = { viewModel.togglePopover(ActivePopover.SHARE_MENU) },
-                                onNewSlateClick = {
-                                    viewModel.createAndOpenSlate { newId ->
-                                        onNavigateToNewSlate(newId)
-                                    }
-                                },
+                                onTemplateClick = { viewModel.togglePopover(ActivePopover.TEMPLATE_MENU) },
+                                onSettingsClick = { viewModel.togglePopover(ActivePopover.BOARD_SETTINGS) },
                                 modifier = Modifier.align(Alignment.CenterEnd)
                             )
                         }
@@ -1251,12 +1264,8 @@ fun BoardScreen(
                                 onUndoClick = viewModel::undo,
                                 onRedoClick = viewModel::redo,
                                 onImportClick = { viewModel.togglePopover(ActivePopover.IMPORT_MENU) },
-                                onShareClick = { viewModel.togglePopover(ActivePopover.SHARE_MENU) },
-                                onNewSlateClick = {
-                                    viewModel.createAndOpenSlate { newId ->
-                                        onNavigateToNewSlate(newId)
-                                    }
-                                }
+                                onTemplateClick = { viewModel.togglePopover(ActivePopover.TEMPLATE_MENU) },
+                                onSettingsClick = { viewModel.togglePopover(ActivePopover.BOARD_SETTINGS) }
                             )
                         }
 
@@ -1398,7 +1407,7 @@ fun BoardScreen(
                     }
                 }
 
-                // Top-Right Popovers (Import Image & Share PNG)
+                // Top-Right Popovers (Import Image, Page Templates, Board Settings & Share PNG)
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -1406,7 +1415,7 @@ fun BoardScreen(
                 ) {
                     LiquidPopoverContainer(
                         visible = uiState.activePopover == ActivePopover.IMPORT_MENU,
-                        transformOrigin = TransformOrigin(0.85f, 0f)
+                        transformOrigin = TransformOrigin(0.80f, 0f)
                     ) {
                         ImportImageGlassPopover(
                             onPickPhoto = {
@@ -1428,8 +1437,43 @@ fun BoardScreen(
                     }
 
                     LiquidPopoverContainer(
+                        visible = uiState.activePopover == ActivePopover.TEMPLATE_MENU,
+                        transformOrigin = TransformOrigin(0.88f, 0f)
+                    ) {
+                        PageTemplateGlassPopover(
+                            selectedTemplate = uiState.pageTemplate,
+                            onSelectTemplate = viewModel::setPageTemplate
+                        )
+                    }
+
+                    LiquidPopoverContainer(
+                        visible = uiState.activePopover == ActivePopover.BOARD_SETTINGS,
+                        transformOrigin = TransformOrigin(0.95f, 0f)
+                    ) {
+                        BoardSettingsGlassPopover(
+                            currentTemplate = uiState.pageTemplate,
+                            lockHorizontalScroll = uiState.lockHorizontalScroll,
+                            lockVerticalScroll = uiState.lockVerticalScroll,
+                            onNewNoteClick = {
+                                viewModel.dismissPopoversAndSelections()
+                                viewModel.createAndOpenSlate { newId ->
+                                    onNavigateToNewSlate(newId)
+                                }
+                            },
+                            onShareClick = {
+                                viewModel.togglePopover(ActivePopover.SHARE_MENU)
+                            },
+                            onOpenTemplatesClick = {
+                                viewModel.togglePopover(ActivePopover.TEMPLATE_MENU)
+                            },
+                            onToggleHorizontalLock = viewModel::toggleHorizontalScrollLock,
+                            onToggleVerticalLock = viewModel::toggleVerticalScrollLock
+                        )
+                    }
+
+                    LiquidPopoverContainer(
                         visible = uiState.activePopover == ActivePopover.SHARE_MENU,
-                        transformOrigin = TransformOrigin(0.90f, 0f)
+                        transformOrigin = TransformOrigin(0.92f, 0f)
                     ) {
                         val solidBgArgb = if (palette.isDark) 0xFF12151C.toInt() else 0xFFF7F8FA.toInt()
                         ShareExportGlassPopover(
@@ -1707,8 +1751,8 @@ private fun TopRightActionsCapsule(
     onUndoClick: () -> Unit,
     onRedoClick: () -> Unit,
     onImportClick: () -> Unit,
-    onShareClick: () -> Unit,
-    onNewSlateClick: () -> Unit,
+    onTemplateClick: () -> Unit,
+    onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     GlassCapsule(
@@ -1747,21 +1791,22 @@ private fun TopRightActionsCapsule(
                 testTagName = "action_import_image_button"
             )
             GlassCapsuleIconButton(
-                icon = SlateIconType.SHARE,
-                contentDescription = stringResource(R.string.action_share),
-                onClick = onShareClick,
-                isActive = activePopover == ActivePopover.SHARE_MENU,
+                icon = SlateIconType.TEMPLATE,
+                contentDescription = stringResource(R.string.action_page_template),
+                onClick = onTemplateClick,
+                isActive = activePopover == ActivePopover.TEMPLATE_MENU,
                 buttonSize = 40.dp,
                 iconSize = 23.dp,
-                testTagName = "action_share_button"
+                testTagName = "action_template_button"
             )
             GlassCapsuleIconButton(
-                icon = SlateIconType.PLUS,
-                contentDescription = stringResource(R.string.action_new_board),
-                onClick = onNewSlateClick,
+                icon = SlateIconType.SETTINGS,
+                contentDescription = stringResource(R.string.action_settings),
+                onClick = onSettingsClick,
+                isActive = activePopover == ActivePopover.BOARD_SETTINGS || activePopover == ActivePopover.SHARE_MENU,
                 buttonSize = 40.dp,
                 iconSize = 23.dp,
-                testTagName = "action_new_slate_button"
+                testTagName = "board_settings_button"
             )
         }
     }

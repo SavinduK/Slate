@@ -664,4 +664,108 @@ class ExampleRobolectricTest {
         assertEquals(listOf(icuSlate.id), icuUi.displayedSlates.map { it.id })
         assertEquals(listOf("clinical", "ICU"), icuUi.breadcrumbPath().map { it.name })
     }
+
+    @Test
+    fun `page templates persist in v5 format merge via crdt and horizontal vertical scroll locks work independently`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+
+        // 1. Persist each template type in V5 format and verify renameSlate preserves template
+        val created = repo.createNewSlate("Lecture Notes")
+        assertEquals(com.savindu.slate.model.PageTemplate.BLANK, created.pageTemplate)
+
+        val cornellSaved = repo.saveSlate(
+            created.copy(
+                pageTemplate = com.savindu.slate.model.PageTemplate.CORNELL,
+                templateUpdatedAt = 5_000L
+            ),
+            isDarkCanvas = false
+        )
+        assertEquals(com.savindu.slate.model.PageTemplate.CORNELL, cornellSaved.pageTemplate)
+
+        repo.renameSlate(created.id, "Cornell Clinical Notes")
+        val reloaded = repo.loadSlate(created.id)
+        assertNotNull(reloaded)
+        assertEquals("Cornell Clinical Notes", reloaded!!.title)
+        assertEquals(com.savindu.slate.model.PageTemplate.CORNELL, reloaded.pageTemplate)
+        assertEquals(5_000L, reloaded.templateUpdatedAt)
+
+        // 2. Verify CRDT LWW merge for pageTemplate
+        val remoteSquare = reloaded.copy(
+            pageTemplate = com.savindu.slate.model.PageTemplate.SQUARE_GRID,
+            templateUpdatedAt = 9_500L,
+            version = reloaded.version + 1
+        )
+        assertTrue(SlateCrdtMerger.hasContentDifference(reloaded, remoteSquare))
+        val merged = SlateCrdtMerger.mergeDocuments(reloaded, remoteSquare)
+        assertEquals(com.savindu.slate.model.PageTemplate.SQUARE_GRID, merged.pageTemplate)
+        assertEquals(9_500L, merged.templateUpdatedAt)
+
+        // 3. Verify solid-background export renders template lines while transparent PNG stays transparent
+        val solidBmp = StrokeRenderer.renderDocumentToBitmap(
+            document = merged,
+            imageLookup = { null },
+            maxDimensionPx = 320,
+            paddingWorld = 24f,
+            solidBackgroundColorArgb = 0xFFF7F8FA.toInt(),
+            isDarkCanvas = false
+        )
+        assertTrue(solidBmp.width >= 64 && solidBmp.height >= 64)
+
+        val transparentBmp = StrokeRenderer.renderDocumentToBitmap(
+            document = merged,
+            imageLookup = { null },
+            maxDimensionPx = 320,
+            paddingWorld = 24f,
+            solidBackgroundColorArgb = null,
+            isDarkCanvas = false
+        )
+        assertEquals(0, Color.alpha(transparentBmp.getPixel(10, 10)))
+
+        // 4. Verify separate Horizontal and Vertical Scroll Locks in SlateViewModel + AppPreferences
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+        vm.updateViewport(1f, androidx.compose.ui.geometry.Offset(10f, 20f))
+        assertEquals(10f, vm.boardState.value.panOffset.x, 0.01f)
+        assertEquals(20f, vm.boardState.value.panOffset.y, 0.01f)
+
+        // Lock Horizontal only -> X stays locked at 10f, Y pans freely to 85f
+        vm.toggleHorizontalScrollLock()
+        assertTrue(vm.boardState.value.lockHorizontalScroll)
+        assertFalse(vm.boardState.value.lockVerticalScroll)
+        vm.updateViewport(1f, androidx.compose.ui.geometry.Offset(140f, 85f))
+        assertEquals(10f, vm.boardState.value.panOffset.x, 0.01f)
+        assertEquals(85f, vm.boardState.value.panOffset.y, 0.01f)
+
+        // Lock Vertical as well -> both X and Y stay locked
+        vm.toggleVerticalScrollLock()
+        assertTrue(vm.boardState.value.lockHorizontalScroll)
+        assertTrue(vm.boardState.value.lockVerticalScroll)
+        vm.updateViewport(1f, androidx.compose.ui.geometry.Offset(-50f, -90f))
+        assertEquals(10f, vm.boardState.value.panOffset.x, 0.01f)
+        assertEquals(85f, vm.boardState.value.panOffset.y, 0.01f)
+
+        // Unlock Horizontal while keeping Vertical locked -> X pans freely to -40f, Y stays at 85f
+        vm.toggleHorizontalScrollLock()
+        assertFalse(vm.boardState.value.lockHorizontalScroll)
+        assertTrue(vm.boardState.value.lockVerticalScroll)
+        vm.updateViewport(1f, androidx.compose.ui.geometry.Offset(-40f, 300f))
+        assertEquals(-40f, vm.boardState.value.panOffset.x, 0.01f)
+        assertEquals(85f, vm.boardState.value.panOffset.y, 0.01f)
+
+        // Verify AppPreferences round-trip for separate scroll locks
+        repo.savePreferences(
+            SlateRepository.AppPreferences(
+                darkModeOverride = false,
+                favourites = com.savindu.slate.model.DefaultFavourites,
+                activeFavouriteIndex = 0,
+                handDrawEnabled = true,
+                lockHorizontalScroll = true,
+                lockVerticalScroll = false
+            )
+        )
+        val loadedPrefs = repo.loadPreferences()
+        assertTrue(loadedPrefs.lockHorizontalScroll)
+        assertFalse(loadedPrefs.lockVerticalScroll)
+    }
 }
+
