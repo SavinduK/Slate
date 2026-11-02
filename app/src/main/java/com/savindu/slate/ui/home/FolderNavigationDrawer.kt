@@ -273,7 +273,8 @@ fun FolderNavigationGlassDrawer(
     onSelectFolder: (String) -> Unit,
     onFolderLongPress: (SlateFolder) -> Unit,
     onCreateRootFolderClick: () -> Unit,
-    onManageFoldersClick: () -> Unit
+    onManageFoldersClick: () -> Unit,
+    onOpenSharedLinkClick: () -> Unit = {}
 ) {
     val palette = LocalSlatePalette.current
     val density = LocalDensity.current
@@ -423,6 +424,21 @@ fun FolderNavigationGlassDrawer(
                     onClick = {
                         onSelectUnfiledSlates()
                         onDismiss()
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // Primary Action: Open shared Drive link for co-editing
+                DrawerPrimaryNavRow(
+                    icon = SlateIconType.LINK,
+                    label = stringResource(R.string.drawer_open_shared_link),
+                    count = null,
+                    selected = false,
+                    testTag = "drawer_open_shared_link_item",
+                    onClick = {
+                        onDismiss()
+                        onOpenSharedLinkClick()
                     }
                 )
 
@@ -594,7 +610,7 @@ fun FolderNavigationGlassDrawer(
 private fun DrawerPrimaryNavRow(
     icon: SlateIconType,
     label: String,
-    count: Int,
+    count: Int?,
     selected: Boolean,
     testTag: String,
     onClick: () -> Unit
@@ -652,11 +668,13 @@ private fun DrawerPrimaryNavRow(
             )
         }
 
-        Text(
-            text = count.toString(),
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.textSecondary
-        )
+        if (count != null) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary
+            )
+        }
     }
 }
 

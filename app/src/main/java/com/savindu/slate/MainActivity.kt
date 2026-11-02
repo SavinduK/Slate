@@ -47,12 +47,18 @@ object SlateRoutes {
 }
 
 class MainActivity : ComponentActivity() {
+    private val pendingIncomingIntent = kotlinx.coroutines.flow.MutableStateFlow<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent != null) {
+            pendingIncomingIntent.value = intent
+        }
         enableEdgeToEdge()
         setContent {
             val slateViewModel: SlateViewModel = viewModel()
             val homeState by slateViewModel.homeState.collectAsStateWithLifecycle()
+            val incomingIntent by pendingIncomingIntent.collectAsStateWithLifecycle()
 
             LaunchedEffect(homeState.darkMode) {
                 if (homeState.darkMode) {
@@ -69,14 +75,28 @@ class MainActivity : ComponentActivity() {
             }
 
             SlateTheme(darkTheme = homeState.darkMode) {
-                SlateAppNavHost(viewModel = slateViewModel)
+                SlateAppNavHost(
+                    viewModel = slateViewModel,
+                    incomingIntent = incomingIntent,
+                    onConsumeIncomingIntent = { pendingIncomingIntent.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingIncomingIntent.value = intent
     }
 }
 
 @Composable
-fun SlateAppNavHost(viewModel: SlateViewModel) {
+fun SlateAppNavHost(
+    viewModel: SlateViewModel,
+    incomingIntent: Intent? = null,
+    onConsumeIncomingIntent: () -> Unit = {}
+) {
     val navController = rememberNavController()
     val context = LocalContext.current
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
@@ -121,6 +141,48 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
         try {
             homeFallbackAuthLauncher.launch(activityIntent)
         } catch (_: Throwable) {
+        }
+    }
+
+    val importedNoticeTemplate = stringResource(R.string.imported_slate_notice)
+    val invalidDriveLinkMsg = stringResource(R.string.invalid_drive_link)
+    val openingSharedMsg = stringResource(R.string.opening_shared_slate)
+    val signInNeededMsg = stringResource(R.string.share_link_sign_in_needed)
+
+    // Handle external ACTION_VIEW intents for `.slate` files and shared Google Drive file links
+    LaunchedEffect(incomingIntent) {
+        val extIntent = incomingIntent ?: return@LaunchedEffect
+        val action = extIntent.action
+        val dataUri = extIntent.data
+        if (action == Intent.ACTION_VIEW && dataUri != null) {
+            onConsumeIncomingIntent()
+            val scheme = dataUri.scheme?.lowercase().orEmpty()
+            val host = dataUri.host?.lowercase().orEmpty()
+            if ((scheme == "https" && host == "drive.google.com") || scheme == "slate") {
+                viewModel.openSharedDriveLink(
+                    rawLinkOrId = dataUri.toString(),
+                    activity = context.findHostActivity(),
+                    onLaunchConsent = launchHomeConsentRef,
+                    onLaunchActivityConsent = launchHomeActivityConsentRef,
+                    invalidLinkMessage = invalidDriveLinkMsg,
+                    openingMessage = openingSharedMsg,
+                    signInNeededMessage = signInNeededMsg,
+                    openedNoticeTemplate = importedNoticeTemplate
+                ) { openedSlateId ->
+                    navController.navigate(SlateRoutes.boardRoute(openedSlateId)) {
+                        launchSingleTop = true
+                    }
+                }
+            } else if (scheme == "content" || scheme == "file") {
+                viewModel.importExternalSlateUri(
+                    uri = dataUri,
+                    importedNoticeTemplate = importedNoticeTemplate
+                ) { importedSlateId ->
+                    navController.navigate(SlateRoutes.boardRoute(importedSlateId)) {
+                        launchSingleTop = true
+                    }
+                }
+            }
         }
     }
 
@@ -196,6 +258,7 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                 },
                 onToggleDarkMode = viewModel::toggleDarkMode,
                 onToggleHandDraw = viewModel::toggleHandDraw,
+                onToggleSPenHoldToErase = viewModel::toggleSPenHoldToErase,
                 onSignInDrive = {
                     val act = context.findHostActivity()
                     if (act != null) {
@@ -213,7 +276,21 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                         onLaunchActivityConsent = launchHomeActivityConsentRef
                     )
                 },
-                onSignOutDrive = viewModel::signOutDrive
+                onSignOutDrive = viewModel::signOutDrive,
+                onOpenSharedDriveLink = { rawLink ->
+                    viewModel.openSharedDriveLink(
+                        rawLinkOrId = rawLink,
+                        activity = context.findHostActivity(),
+                        onLaunchConsent = launchHomeConsentRef,
+                        onLaunchActivityConsent = launchHomeActivityConsentRef,
+                        invalidLinkMessage = invalidDriveLinkMsg,
+                        openingMessage = openingSharedMsg,
+                        signInNeededMessage = signInNeededMsg,
+                        openedNoticeTemplate = importedNoticeTemplate
+                    ) { openedSlateId ->
+                        navController.navigate(SlateRoutes.boardRoute(openedSlateId))
+                    }
+                }
             )
         }
 
@@ -233,7 +310,9 @@ fun SlateAppNavHost(viewModel: SlateViewModel) {
                     navController.navigate(SlateRoutes.boardRoute(newId)) {
                         popUpTo(SlateRoutes.ROUTE_HOME)
                     }
-                }
+                },
+                onLaunchDriveConsent = launchHomeConsentRef,
+                onLaunchDriveActivityConsent = launchHomeActivityConsentRef
             )
         }
     }
@@ -244,3 +323,4 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     is ContextWrapper -> baseContext.findHostActivity()
     else -> null
 }
+

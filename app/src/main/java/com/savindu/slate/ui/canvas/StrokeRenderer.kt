@@ -355,7 +355,7 @@ object StrokeRenderer {
      * Draws a geometric [ShapeItem] + its centered wrapped text onto an Android native Canvas
      * for thumbnails and PNG exports.
      */
-    private fun drawAndroidShapeWithText(
+    internal fun drawAndroidShapeWithText(
         canvas: AndroidCanvas,
         shape: ShapeItem,
         shapePaint: AndroidPaint,

@@ -75,6 +75,8 @@ fun FolderNameGlassDialog(
     confirmLabel: String,
     inputTestTag: String,
     confirmTestTag: String,
+    headerIcon: SlateIconType = SlateIconType.FOLDER_PLUS,
+    placeholderLabel: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
@@ -123,7 +125,7 @@ fun FolderNameGlassDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SlateVectorIcon(
-                        icon = SlateIconType.FOLDER_PLUS,
+                        icon = headerIcon,
                         contentDescription = null,
                         size = 22.dp,
                         tint = palette.iconTint
@@ -162,7 +164,7 @@ fun FolderNameGlassDialog(
                         decorationBox = { inner ->
                             if (draftName.isEmpty()) {
                                 Text(
-                                    text = stringResource(R.string.folder_name_placeholder),
+                                    text = placeholderLabel ?: stringResource(R.string.folder_name_placeholder),
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = palette.textSecondary.copy(alpha = 0.6f)
                                 )

@@ -139,4 +139,34 @@
     <string name="lock_vertical_scroll">Vertical scroll lock</string>
     <string name="scroll_status_locked">Locked</string>
     <string name="scroll_status_unlocked">Off</string>
+
+    <!-- Zoom Lock (2-Finger Scroll Only) & Multi-Format Share Options -->
+    <string name="zoom_lock_enable">Lock zoom and enable two-finger scroll only</string>
+    <string name="zoom_lock_disable">Unlock zoom and single-finger scroll</string>
+    <string name="zoom_locked_notice">Zoom locked • Scroll with 2 fingers</string>
+    <string name="zoom_unlocked_notice">Zoom unlocked</string>
+    <string name="share_option_drive_link">Share link</string>
+    <string name="share_option_drive_link_sub">Anyone with the link can edit in Drive</string>
+    <string name="share_option_pdf_a4">Share as PDF (A4)</string>
+    <string name="share_option_pdf_a4_sub">Multi-page A4 document</string>
+    <string name="share_option_original">Original file (.slate)</string>
+    <string name="share_option_original_sub">Editable Slate format</string>
+    <string name="share_section_png">Image Export</string>
+    <string name="share_link_creating">Preparing editable Drive link…</string>
+    <string name="share_link_sign_in_needed">Sign in to Google Drive to share an editable link</string>
+    <string name="share_link_body_template">Edit \"%1$s\" in Google Drive with Slate:\n%2$s</string>
+    <string name="drawer_open_shared_link">Open shared link</string>
+    <string name="open_shared_link_title">Open Shared Drive Link</string>
+    <string name="open_shared_link_placeholder">Paste Google Drive link…</string>
+    <string name="open_action">Open</string>
+    <string name="invalid_drive_link">Paste a valid Google Drive file link</string>
+    <string name="opening_shared_slate">Opening shared file from Drive…</string>
+    <string name="imported_slate_notice">Opened \"%1$s\"</string>
+    <string name="share_option_image">Share as image (PNG)</string>
+    <string name="share_option_image_sub">High-resolution image with background</string>
+    <string name="move_favourites_bar">Drag to move favourites bar</string>
+    <string name="spen_button_title">S Pen button</string>
+    <string name="spen_hold_to_erase_sub">Hold button to erase</string>
+    <string name="spen_status_on">On</string>
+    <string name="spen_status_off">Off</string>
 </resources>

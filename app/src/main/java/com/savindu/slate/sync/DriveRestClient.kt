@@ -198,7 +198,7 @@ class DriveRestClient(
         try {
             val resp = executeAuthorizedRequest(
                 signedInEmail = signedInEmail,
-                url = "$DRIVE_API_BASE/files/$fileId?fields=id,trashed",
+                url = "$DRIVE_API_BASE/files/$fileId?supportsAllDrives=true&fields=id,trashed",
                 method = "GET"
             )
             JSONObject(resp.bodyUtf8()).optBoolean("trashed", false)
@@ -209,13 +209,104 @@ class DriveRestClient(
         }
     }
 
+    /**
+     * Fetches Drive metadata for a single [fileId] (including external shared files).
+     * Returns `null` if the file was not found or access is denied.
+     */
+    suspend fun getFileMetadataOrNull(
+        fileId: String,
+        signedInEmail: String
+    ): RemoteDriveFile? = withContext(Dispatchers.IO) {
+        try {
+            val fields = URLEncoder.encode("id,name,mimeType,modifiedTime,size,trashed", "UTF-8")
+            val resp = executeAuthorizedRequest(
+                signedInEmail = signedInEmail,
+                url = "$DRIVE_API_BASE/files/$fileId?supportsAllDrives=true&fields=$fields",
+                method = "GET"
+            )
+            val json = JSONObject(resp.bodyUtf8())
+            val id = json.optString("id", "")
+            if (id.isBlank()) return@withContext null
+            RemoteDriveFile(
+                id = id,
+                name = json.optString("name", ""),
+                mimeType = json.optString("mimeType", "application/octet-stream"),
+                modifiedTimeMs = parseRfc3339Millis(json.optString("modifiedTime", "")),
+                sizeBytes = json.optLong("size", 0L),
+                trashed = json.optBoolean("trashed", false)
+            )
+        } catch (_: DriveException.NotFound) {
+            null
+        } catch (_: DriveException.PermissionDenied) {
+            null
+        }
+    }
+
+    /**
+     * Searches accessible Drive files (including shared items) by exact [remoteName] (`img_h_*.webp`).
+     */
+    suspend fun findFileByNameOrNull(
+        remoteName: String,
+        signedInEmail: String
+    ): RemoteDriveFile? = withContext(Dispatchers.IO) {
+        try {
+            val escapedName = remoteName.replace("'", "\\'")
+            val q = URLEncoder.encode("name = '$escapedName' and trashed = false", "UTF-8")
+            val fields = URLEncoder.encode("files(id,name,mimeType,modifiedTime,size,trashed)", "UTF-8")
+            val url = "$DRIVE_API_BASE/files?q=$q&spaces=drive&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=$fields"
+            val resp = executeAuthorizedRequest(
+                signedInEmail = signedInEmail,
+                url = url,
+                method = "GET"
+            )
+            val arr = JSONObject(resp.bodyUtf8()).optJSONArray("files") ?: return@withContext null
+            if (arr.length() == 0) return@withContext null
+            val item = arr.getJSONObject(0)
+            RemoteDriveFile(
+                id = item.optString("id", ""),
+                name = item.optString("name", remoteName),
+                mimeType = item.optString("mimeType", "application/octet-stream"),
+                modifiedTimeMs = parseRfc3339Millis(item.optString("modifiedTime", "")),
+                sizeBytes = item.optLong("size", 0L),
+                trashed = item.optBoolean("trashed", false)
+            )
+        } catch (_: DriveException) {
+            null
+        }
+    }
+
+    /**
+     * Grants `anyone` with the link access (`"writer"` or `"reader"`) on [fileId] so collaborators
+     * with the link can open and edit the same file in Google Drive.
+     */
+    suspend fun setFileAnyonePermission(
+        fileId: String,
+        role: String,
+        signedInEmail: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("type", "anyone")
+            .put("role", role)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+
+        executeAuthorizedRequest(
+            signedInEmail = signedInEmail,
+            url = "$DRIVE_API_BASE/files/$fileId/permissions?supportsAllDrives=true&fields=id",
+            method = "POST",
+            contentType = "application/json; charset=UTF-8",
+            body = body
+        )
+        Unit
+    }
+
     suspend fun downloadFileBytes(
         fileId: String,
         signedInEmail: String
     ): ByteArray = withContext(Dispatchers.IO) {
         val resp = executeAuthorizedRequest(
             signedInEmail = signedInEmail,
-            url = "$DRIVE_API_BASE/files/$fileId?alt=media",
+            url = "$DRIVE_API_BASE/files/$fileId?alt=media&supportsAllDrives=true",
             method = "GET"
         )
         resp.bodyBytes
@@ -232,7 +323,8 @@ class DriveRestClient(
         mimeType: String,
         existingFileId: String?,
         signedInEmail: String,
-        parentFolderId: String
+        parentFolderId: String,
+        allowRecreateOnFailure: Boolean = true
     ): RemoteDriveFile = withContext(Dispatchers.IO) {
         val totalLen = localFile.length()
         if (totalLen > RESUMABLE_THRESHOLD_BYTES) {
@@ -243,7 +335,8 @@ class DriveRestClient(
                 mimeType = mimeType,
                 existingFileId = existingFileId,
                 signedInEmail = signedInEmail,
-                parentFolderId = parentFolderId
+                parentFolderId = parentFolderId,
+                allowRecreateOnFailure = allowRecreateOnFailure
             )
         } else {
             uploadBytesMultipart(
@@ -252,7 +345,8 @@ class DriveRestClient(
                 mimeType = mimeType,
                 existingFileId = existingFileId,
                 signedInEmail = signedInEmail,
-                parentFolderId = parentFolderId
+                parentFolderId = parentFolderId,
+                allowRecreateOnFailure = allowRecreateOnFailure
             )
         }
     }
@@ -263,7 +357,8 @@ class DriveRestClient(
         mimeType: String,
         existingFileId: String?,
         signedInEmail: String,
-        parentFolderId: String
+        parentFolderId: String,
+        allowRecreateOnFailure: Boolean = true
     ): RemoteDriveFile = withContext(Dispatchers.IO) {
         if (bytes.size.toLong() > RESUMABLE_THRESHOLD_BYTES) {
             val tmp = File.createTempFile("slate_resumable_", ".bin")
@@ -276,7 +371,8 @@ class DriveRestClient(
                     mimeType = mimeType,
                     existingFileId = existingFileId,
                     signedInEmail = signedInEmail,
-                    parentFolderId = parentFolderId
+                    parentFolderId = parentFolderId,
+                    allowRecreateOnFailure = allowRecreateOnFailure
                 )
             } finally {
                 tmp.delete()
@@ -288,7 +384,8 @@ class DriveRestClient(
                 mimeType = mimeType,
                 existingFileId = existingFileId,
                 signedInEmail = signedInEmail,
-                parentFolderId = parentFolderId
+                parentFolderId = parentFolderId,
+                allowRecreateOnFailure = allowRecreateOnFailure
             )
         }
     }
@@ -299,7 +396,8 @@ class DriveRestClient(
         mimeType: String,
         existingFileId: String?,
         signedInEmail: String,
-        parentFolderId: String
+        parentFolderId: String,
+        allowRecreateOnFailure: Boolean = true
     ): RemoteDriveFile {
         val boundary = "slate_boundary_${UUID.randomUUID()}"
         val metaJson = buildMetadataJson(
@@ -323,9 +421,9 @@ class DriveRestClient(
         val fields = URLEncoder.encode("id,name,mimeType,modifiedTime,size,trashed", "UTF-8")
         val isUpdate = !existingFileId.isNullOrBlank()
         val url = if (isUpdate) {
-            "$DRIVE_UPLOAD_BASE/files/$existingFileId?uploadType=multipart&fields=$fields"
+            "$DRIVE_UPLOAD_BASE/files/$existingFileId?uploadType=multipart&supportsAllDrives=true&fields=$fields"
         } else {
-            "$DRIVE_UPLOAD_BASE/files?uploadType=multipart&fields=$fields"
+            "$DRIVE_UPLOAD_BASE/files?uploadType=multipart&supportsAllDrives=true&fields=$fields"
         }
 
         val resp = try {
@@ -338,27 +436,29 @@ class DriveRestClient(
                 body = bodyOut.toByteArray()
             )
         } catch (nf: DriveException.NotFound) {
-            if (isUpdate) {
+            if (isUpdate && allowRecreateOnFailure) {
                 return uploadBytesMultipart(
                     bytes = bytes,
                     remoteName = remoteName,
                     mimeType = mimeType,
                     existingFileId = null,
                     signedInEmail = signedInEmail,
-                    parentFolderId = parentFolderId
+                    parentFolderId = parentFolderId,
+                    allowRecreateOnFailure = false
                 )
             } else {
                 throw nf
             }
         } catch (pd: DriveException.PermissionDenied) {
-            if (isUpdate) {
+            if (isUpdate && allowRecreateOnFailure) {
                 return uploadBytesMultipart(
                     bytes = bytes,
                     remoteName = remoteName,
                     mimeType = mimeType,
                     existingFileId = null,
                     signedInEmail = signedInEmail,
-                    parentFolderId = parentFolderId
+                    parentFolderId = parentFolderId,
+                    allowRecreateOnFailure = false
                 )
             } else {
                 throw pd
@@ -387,7 +487,8 @@ class DriveRestClient(
         mimeType: String,
         existingFileId: String?,
         signedInEmail: String,
-        parentFolderId: String
+        parentFolderId: String,
+        allowRecreateOnFailure: Boolean = true
     ): RemoteDriveFile {
         val metaBytes = buildMetadataJson(
             remoteName = remoteName,
@@ -398,9 +499,9 @@ class DriveRestClient(
         val fields = URLEncoder.encode("id,name,mimeType,modifiedTime,size,trashed", "UTF-8")
         val isUpdate = !existingFileId.isNullOrBlank()
         val initUrl = if (isUpdate) {
-            "$DRIVE_UPLOAD_BASE/files/$existingFileId?uploadType=resumable&fields=$fields"
+            "$DRIVE_UPLOAD_BASE/files/$existingFileId?uploadType=resumable&supportsAllDrives=true&fields=$fields"
         } else {
-            "$DRIVE_UPLOAD_BASE/files?uploadType=resumable&fields=$fields"
+            "$DRIVE_UPLOAD_BASE/files?uploadType=resumable&supportsAllDrives=true&fields=$fields"
         }
 
         val initResp = try {
@@ -417,7 +518,7 @@ class DriveRestClient(
                 body = metaBytes
             )
         } catch (nf: DriveException.NotFound) {
-            if (isUpdate) {
+            if (isUpdate && allowRecreateOnFailure) {
                 return uploadResumableFromFile(
                     localFile = localFile,
                     totalBytes = totalBytes,
@@ -425,7 +526,8 @@ class DriveRestClient(
                     mimeType = mimeType,
                     existingFileId = null,
                     signedInEmail = signedInEmail,
-                    parentFolderId = parentFolderId
+                    parentFolderId = parentFolderId,
+                    allowRecreateOnFailure = false
                 )
             } else {
                 throw nf

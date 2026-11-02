@@ -444,7 +444,11 @@ class DriveSyncEngine private constructor(context: Context) {
                         // Previous "Slate" folder was deleted/replaced in Drive -> reset stale remote IDs
                         // so every local slate re-uploads cleanly into the new "Slate" folder!
                         val resetRecords = s.records.mapValues { (_, r) ->
-                            r.copy(driveFileId = null, thumbDriveFileId = null, dirtyOffline = true)
+                            if (r.isSharedExternal) {
+                                r
+                            } else {
+                                r.copy(driveFileId = null, thumbDriveFileId = null, dirtyOffline = true)
+                            }
                         }
                         s.copy(
                             slateFolderId = folderId,
@@ -545,6 +549,17 @@ class DriveSyncEngine private constructor(context: Context) {
             val localSummaries = repository.listSlates()
             val localIds = localSummaries.map { it.id }.toSet()
 
+            // 4b. Include external shared Drive files bound in SyncMetadataStore so collaborators
+            // edit and CRDT-merge the exact same remote file in Google Drive!
+            for ((sId, rec) in state.records) {
+                if (rec.isSharedExternal && !rec.driveFileId.isNullOrBlank() && sId !in remoteSlateFiles) {
+                    val sharedMeta = restClient.getFileMetadataOrNull(rec.driveFileId, activeEmail)
+                    if (sharedMeta != null && !sharedMeta.trashed) {
+                        remoteSlateFiles[sId] = sharedMeta
+                    }
+                }
+            }
+
             val allSlateIds = LinkedHashSet<String>().apply {
                 addAll(localIds)
                 addAll(remoteSlateFiles.keys)
@@ -604,6 +619,13 @@ class DriveSyncEngine private constructor(context: Context) {
                 }
 
                 if (localDoc != null && remoteFile == null) {
+                    // If this slate was an external shared file that is temporarily unreachable or unshared,
+                    // keep it locally without silently forking a duplicate file in the user's own Drive folder.
+                    if (prevRecord?.isSharedExternal == true && !prevRecord.driveFileId.isNullOrBlank()) {
+                        updatedRecords[slateId] = prevRecord
+                        continue
+                    }
+
                     // Upload new (or missing-on-Drive) local slate -> Google Drive "Slate" folder
                     ensureDocImagesUploaded(
                         doc = localDoc,
@@ -706,11 +728,13 @@ class DriveSyncEngine private constructor(context: Context) {
 
                         localChanged && !remoteChanged -> {
                             // Local is strictly newer -> upload
+                            val isExtShared = prevRecord?.isSharedExternal == true
                             ensureDocImagesUploaded(
                                 doc = localDoc,
                                 uploadedImages = uploadedImages,
                                 email = activeEmail,
-                                folderId = folderId
+                                folderId = folderId,
+                                grantAnyoneReader = isExtShared
                             )
                             val uploadedSlate = restClient.uploadLocalFile(
                                 localFile = repository.getSlateBinaryFile(slateId),
@@ -718,26 +742,33 @@ class DriveSyncEngine private constructor(context: Context) {
                                 mimeType = SLATE_MIME,
                                 existingFileId = remoteFile.id,
                                 signedInEmail = activeEmail,
-                                parentFolderId = folderId
+                                parentFolderId = folderId,
+                                allowRecreateOnFailure = !isExtShared
                             )
-                            val uploadedThumb = uploadThumbnailIfExists(
-                                slateId = slateId,
-                                existingThumbId = remoteThumb?.id ?: prevRecord?.thumbDriveFileId,
-                                email = activeEmail,
-                                folderId = folderId
-                            )
+                            val uploadedThumb = if (!isExtShared) {
+                                uploadThumbnailIfExists(
+                                    slateId = slateId,
+                                    existingThumbId = remoteThumb?.id ?: prevRecord?.thumbDriveFileId,
+                                    email = activeEmail,
+                                    folderId = folderId
+                                )
+                            } else {
+                                null
+                            }
                             updatedRecords[slateId] = SyncMetadataStore.SlateSyncRecord(
                                 slateId = slateId,
                                 driveFileId = uploadedSlate.id,
-                                thumbDriveFileId = uploadedThumb?.id ?: remoteThumb?.id,
+                                thumbDriveFileId = uploadedThumb?.id ?: remoteThumb?.id ?: prevRecord?.thumbDriveFileId,
                                 lastSyncedLocalVersion = localDoc.version,
                                 lastSyncedRemoteModifiedMs = uploadedSlate.modifiedTimeMs,
-                                dirtyOffline = false
+                                dirtyOffline = false,
+                                isSharedExternal = isExtShared
                             )
                         }
 
                         !localChanged && remoteChanged -> {
                             // Remote is strictly newer -> download
+                            val isExtShared = prevRecord?.isSharedExternal == true
                             val remoteBytes = restClient.downloadFileBytes(
                                 fileId = remoteFile.id,
                                 signedInEmail = activeEmail
@@ -762,13 +793,15 @@ class DriveSyncEngine private constructor(context: Context) {
                                     thumbDriveFileId = remoteThumb?.id ?: prevRecord.thumbDriveFileId,
                                     lastSyncedLocalVersion = remoteDoc.version,
                                     lastSyncedRemoteModifiedMs = remoteFile.modifiedTimeMs,
-                                    dirtyOffline = false
+                                    dirtyOffline = false,
+                                    isSharedExternal = isExtShared
                                 )
                             }
                         }
 
                         else -> {
                             // BOTH local & remote changed -> CRDT Merge (set union + tombstones + LWW)!
+                            val isExtShared = prevRecord?.isSharedExternal == true
                             val remoteBytes = restClient.downloadFileBytes(
                                 fileId = remoteFile.id,
                                 signedInEmail = activeEmail
@@ -786,7 +819,8 @@ class DriveSyncEngine private constructor(context: Context) {
                                     doc = mergedDoc,
                                     uploadedImages = uploadedImages,
                                     email = activeEmail,
-                                    folderId = folderId
+                                    folderId = folderId,
+                                    grantAnyoneReader = isExtShared
                                 )
                                 repository.saveSlate(
                                     doc = mergedDoc,
@@ -802,24 +836,30 @@ class DriveSyncEngine private constructor(context: Context) {
                                         mimeType = SLATE_MIME,
                                         existingFileId = remoteFile.id,
                                         signedInEmail = activeEmail,
-                                        parentFolderId = folderId
+                                        parentFolderId = folderId,
+                                        allowRecreateOnFailure = !isExtShared
                                     )
                                 } else {
                                     remoteFile
                                 }
-                                val uploadedThumb = uploadThumbnailIfExists(
-                                    slateId = slateId,
-                                    existingThumbId = remoteThumb?.id ?: prevRecord?.thumbDriveFileId,
-                                    email = activeEmail,
-                                    folderId = folderId
-                                )
+                                val uploadedThumb = if (!isExtShared) {
+                                    uploadThumbnailIfExists(
+                                        slateId = slateId,
+                                        existingThumbId = remoteThumb?.id ?: prevRecord?.thumbDriveFileId,
+                                        email = activeEmail,
+                                        folderId = folderId
+                                    )
+                                } else {
+                                    null
+                                }
                                 updatedRecords[slateId] = SyncMetadataStore.SlateSyncRecord(
                                     slateId = slateId,
                                     driveFileId = uploadedMerged.id,
-                                    thumbDriveFileId = uploadedThumb?.id ?: remoteThumb?.id,
+                                    thumbDriveFileId = uploadedThumb?.id ?: remoteThumb?.id ?: prevRecord?.thumbDriveFileId,
                                     lastSyncedLocalVersion = mergedDoc.version,
                                     lastSyncedRemoteModifiedMs = uploadedMerged.modifiedTimeMs,
-                                    dirtyOffline = false
+                                    dirtyOffline = false,
+                                    isSharedExternal = isExtShared
                                 )
                             }
                         }
@@ -881,11 +921,215 @@ class DriveSyncEngine private constructor(context: Context) {
         }
     }
 
+    /**
+     * Uploads/updates [slateId] on Google Drive, sets `anyone` -> `writer` permission on the Drive file
+     * (and `reader` on any referenced placed images), and returns the editable Drive share link:
+     * `https://drive.google.com/file/d/<driveFileId>/view?usp=sharing`
+     */
+    suspend fun createEditableShareLink(slateId: String): Result<String> {
+        val stateSnapshot = metaStore.readState()
+        val email = stateSnapshot.signedInEmail
+            ?: return Result.failure(DriveRestClient.DriveException.AuthExpired("Not signed in to Google Drive"))
+
+        if (!isNetworkConnected()) {
+            return Result.failure(DriveRestClient.DriveException.NetworkOffline())
+        }
+
+        return syncMutex.withLock {
+            try {
+                _uiState.update { it.copy(status = SyncStatus.SYNCING, errorMessage = null) }
+                val state = metaStore.readState()
+                val activeEmail = state.signedInEmail
+                    ?: throw DriveRestClient.DriveException.AuthExpired()
+
+                val isDarkCanvas = repository.loadPreferences().darkModeOverride == true
+                val localDoc = repository.loadSlate(slateId)
+                    ?: throw IllegalStateException("Slate not found locally")
+
+                val binaryFile = repository.getSlateBinaryFile(slateId)
+                if (!binaryFile.exists()) {
+                    repository.saveSlate(localDoc, isDarkCanvas, preserveExactVersion = true)
+                }
+
+                val folderId = restClient.getOrCreateSlateFolder(
+                    signedInEmail = activeEmail,
+                    cachedFolderId = state.slateFolderId
+                )
+
+                val prevRecord = state.records[slateId]
+                val isExtShared = prevRecord?.isSharedExternal == true
+                val uploadedImages = LinkedHashMap<String, String>(state.uploadedImages)
+
+                ensureDocImagesUploaded(
+                    doc = localDoc,
+                    uploadedImages = uploadedImages,
+                    email = activeEmail,
+                    folderId = folderId,
+                    grantAnyoneReader = true
+                )
+                // Also ensure already-uploaded images for this doc are readable via link
+                for (img in localDoc.images) {
+                    val imgDriveId = uploadedImages[img.fileName] ?: continue
+                    try {
+                        restClient.setFileAnyonePermission(imgDriveId, "reader", activeEmail)
+                    } catch (_: Exception) {
+                    }
+                }
+
+                val uploadedSlate = restClient.uploadLocalFile(
+                    localFile = repository.getSlateBinaryFile(slateId),
+                    remoteName = SlateRepository.slateDriveFileName(slateId),
+                    mimeType = SLATE_MIME,
+                    existingFileId = prevRecord?.driveFileId,
+                    signedInEmail = activeEmail,
+                    parentFolderId = folderId,
+                    allowRecreateOnFailure = !isExtShared
+                )
+
+                try {
+                    restClient.setFileAnyonePermission(
+                        fileId = uploadedSlate.id,
+                        role = "writer",
+                        signedInEmail = activeEmail
+                    )
+                } catch (pd: DriveRestClient.DriveException.PermissionDenied) {
+                    // If re-sharing an external file that already has link sharing enabled, proceed
+                    if (!isExtShared) throw pd
+                }
+
+                val now = System.currentTimeMillis()
+                val updatedRec = SyncMetadataStore.SlateSyncRecord(
+                    slateId = slateId,
+                    driveFileId = uploadedSlate.id,
+                    thumbDriveFileId = prevRecord?.thumbDriveFileId,
+                    lastSyncedLocalVersion = localDoc.version,
+                    lastSyncedRemoteModifiedMs = uploadedSlate.modifiedTimeMs,
+                    dirtyOffline = false,
+                    isSharedExternal = isExtShared
+                )
+                metaStore.updateState { prev ->
+                    prev.copy(
+                        slateFolderId = folderId,
+                        records = prev.records + (slateId to updatedRec),
+                        uploadedImages = uploadedImages,
+                        lastSyncedAt = now
+                    )
+                }
+                _uiState.update {
+                    it.copy(status = SyncStatus.SYNCED, lastSyncedAt = now, errorMessage = null)
+                }
+
+                val shareUrl = "https://drive.google.com/file/d/${uploadedSlate.id}/view?usp=sharing"
+                Result.success(shareUrl)
+            } catch (t: Throwable) {
+                if (t is DriveRestClient.DriveException) {
+                    handleDriveException(t, emitToast = false)
+                } else {
+                    _uiState.update {
+                        it.copy(status = SyncStatus.ERROR, errorMessage = t.localizedMessage)
+                    }
+                }
+                Result.failure(t)
+            }
+        }
+    }
+
+    /**
+     * Opens a shared `.slate` file in Google Drive by [driveFileId], binds it to [SyncMetadataStore]
+     * so all subsequent edits sync and CRDT-merge back to the **same Drive file**, and returns the
+     * hydrated [SlateDocument].
+     */
+    suspend fun openSharedDriveFileById(driveFileId: String): Result<SlateDocument> {
+        val stateSnapshot = metaStore.readState()
+        val email = stateSnapshot.signedInEmail
+            ?: return Result.failure(DriveRestClient.DriveException.AuthExpired("Sign in to Google Drive first"))
+
+        if (!isNetworkConnected()) {
+            return Result.failure(DriveRestClient.DriveException.NetworkOffline())
+        }
+
+        return syncMutex.withLock {
+            try {
+                _uiState.update { it.copy(status = SyncStatus.SYNCING, errorMessage = null) }
+                val state = metaStore.readState()
+                val activeEmail = state.signedInEmail ?: email
+
+                val remoteMeta = restClient.getFileMetadataOrNull(driveFileId, activeEmail)
+                val remoteBytes = restClient.downloadFileBytes(
+                    fileId = driveFileId,
+                    signedInEmail = activeEmail
+                )
+                val remoteDoc = SlateRepository.deserializeDocumentFromBytes(remoteBytes)
+                    ?: throw IllegalArgumentException("This Drive file is not a valid Slate note")
+
+                val isDarkCanvas = repository.loadPreferences().darkModeOverride == true
+                val uploadedImages = LinkedHashMap<String, String>(state.uploadedImages)
+                ensureDocImagesDownloaded(
+                    doc = remoteDoc,
+                    remoteImageFiles = emptyMap(),
+                    uploadedImages = uploadedImages,
+                    email = activeEmail
+                )
+
+                val existingLocal = repository.loadSlate(remoteDoc.id)
+                val finalDoc = if (existingLocal != null) {
+                    SlateCrdtMerger.mergeDocuments(existingLocal, remoteDoc)
+                } else {
+                    remoteDoc.copy(folderId = null, folderUpdatedAt = 0L)
+                }
+
+                repository.saveSlate(
+                    doc = finalDoc,
+                    isDarkCanvas = isDarkCanvas,
+                    preserveExactVersion = true
+                )
+
+                // Check whether this file already lives in the user's own synced records as a non-external file
+                val existingRec = state.records[finalDoc.id]
+                val isExternal = existingRec?.driveFileId != driveFileId || existingRec.isSharedExternal
+
+                val updatedRec = SyncMetadataStore.SlateSyncRecord(
+                    slateId = finalDoc.id,
+                    driveFileId = driveFileId,
+                    thumbDriveFileId = existingRec?.thumbDriveFileId,
+                    lastSyncedLocalVersion = finalDoc.version,
+                    lastSyncedRemoteModifiedMs = remoteMeta?.modifiedTimeMs ?: System.currentTimeMillis(),
+                    dirtyOffline = existingLocal != null && SlateCrdtMerger.hasContentDifference(finalDoc, remoteDoc),
+                    isSharedExternal = isExternal
+                )
+                val now = System.currentTimeMillis()
+                metaStore.updateState { prev ->
+                    prev.copy(
+                        records = prev.records + (finalDoc.id to updatedRec),
+                        uploadedImages = uploadedImages,
+                        deletedSlates = prev.deletedSlates - finalDoc.id,
+                        lastSyncedAt = now
+                    )
+                }
+                _uiState.update {
+                    it.copy(status = SyncStatus.SYNCED, lastSyncedAt = now, errorMessage = null)
+                }
+                _syncEvents.tryEmit(SyncNotice.LocalSlatesUpdated)
+                Result.success(finalDoc)
+            } catch (t: Throwable) {
+                if (t is DriveRestClient.DriveException) {
+                    handleDriveException(t, emitToast = false)
+                } else {
+                    _uiState.update {
+                        it.copy(status = SyncStatus.ERROR, errorMessage = t.localizedMessage)
+                    }
+                }
+                Result.failure(t)
+            }
+        }
+    }
+
     private suspend fun ensureDocImagesUploaded(
         doc: SlateDocument,
         uploadedImages: MutableMap<String, String>,
         email: String,
-        folderId: String
+        folderId: String,
+        grantAnyoneReader: Boolean = false
     ) {
         for (img in doc.images) {
             if (uploadedImages.containsKey(img.fileName)) continue
@@ -899,6 +1143,12 @@ class DriveSyncEngine private constructor(context: Context) {
                 signedInEmail = email,
                 parentFolderId = folderId
             )
+            if (grantAnyoneReader) {
+                try {
+                    restClient.setFileAnyonePermission(uploaded.id, "reader", email)
+                } catch (_: Exception) {
+                }
+            }
             uploadedImages[img.fileName] = uploaded.id
         }
     }
@@ -912,7 +1162,9 @@ class DriveSyncEngine private constructor(context: Context) {
         for (img in doc.images) {
             val localFile = repository.getImageFile(img.fileName)
             if (localFile.exists() && localFile.length() > 0L) continue
-            val remoteId = remoteImageFiles[img.fileName]?.id ?: uploadedImages[img.fileName]
+            val remoteId = remoteImageFiles[img.fileName]?.id
+                ?: uploadedImages[img.fileName]
+                ?: restClient.findFileByNameOrNull(img.fileName, email)?.id
             if (!remoteId.isNullOrBlank()) {
                 try {
                     val bytes = restClient.downloadFileBytes(remoteId, email)

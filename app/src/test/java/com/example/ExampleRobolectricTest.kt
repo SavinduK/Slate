@@ -767,5 +767,317 @@ class ExampleRobolectricTest {
         assertTrue(loadedPrefs.lockHorizontalScroll)
         assertFalse(loadedPrefs.lockVerticalScroll)
     }
-}
 
+    @Test
+    fun `zoom lock locks zoom scale and reset while allowing pan and persists in preferences`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+
+        // Ensure unlocked initially -> zoom and pan both update
+        vm.updateViewport(1.8f, androidx.compose.ui.geometry.Offset(25f, 40f))
+        assertEquals(1.8f, vm.boardState.value.zoomScale, 0.01f)
+        assertEquals(25f, vm.boardState.value.panOffset.x, 0.01f)
+        assertEquals(40f, vm.boardState.value.panOffset.y, 0.01f)
+
+        // Toggle Zoom Lock ON -> zoomScale stays locked at 1.8f even if pinch attempts 3.2f, while 2-finger pan updates
+        vm.toggleZoomLock("Zoom locked", "Zoom unlocked")
+        assertTrue(vm.boardState.value.zoomLocked)
+        vm.updateViewport(3.2f, androidx.compose.ui.geometry.Offset(120f, -65f))
+        assertEquals(1.8f, vm.boardState.value.zoomScale, 0.01f)
+        assertEquals(120f, vm.boardState.value.panOffset.x, 0.01f)
+        assertEquals(-65f, vm.boardState.value.panOffset.y, 0.01f)
+
+        // Tapping zoom reset while locked keeps zoom at 1.8f
+        vm.resetZoomToDefault(androidx.compose.ui.geometry.Offset(540f, 960f), "Zoom locked")
+        assertEquals(1.8f, vm.boardState.value.zoomScale, 0.01f)
+
+        // Unlock Zoom -> resetZoomToDefault restores 1.0f cleanly
+        vm.toggleZoomLock("Zoom locked", "Zoom unlocked")
+        assertFalse(vm.boardState.value.zoomLocked)
+        vm.resetZoomToDefault(androidx.compose.ui.geometry.Offset(540f, 960f), "Zoom locked")
+        assertEquals(1.0f, vm.boardState.value.zoomScale, 0.01f)
+
+        // Verify zoomLocked persists in AppPreferences
+        repo.savePreferences(
+            SlateRepository.AppPreferences(
+                darkModeOverride = false,
+                favourites = com.savindu.slate.model.DefaultFavourites,
+                activeFavouriteIndex = 0,
+                handDrawEnabled = false,
+                lockHorizontalScroll = false,
+                lockVerticalScroll = false,
+                zoomLocked = true
+            )
+        )
+        assertTrue(repo.loadPreferences().zoomLocked)
+    }
+
+    @Test
+    fun `original slate format export embeds image assets and imports cleanly and pdf exports multi page A4`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SlateRepository(context)
+
+        // 1. Import an image and build a tall multi-page note with strokes, shapes, text, and image
+        val sampleBmp = Bitmap.createBitmap(48, 36, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(16, 185, 129))
+        }
+        val importedImg = repo.importBitmapDirectly(sampleBmp)
+        assertNotNull(importedImg)
+        val (imgFileName, dims) = importedImg!!
+
+        val doc = SlateDocument(
+            id = "export_test_doc",
+            title = "Cardiology Lecture",
+            updatedAt = 1_710_000_000L,
+            strokes = listOf(
+                StrokeItem(
+                    id = "st_top",
+                    tool = ToolType.PEN,
+                    colorArgb = 0xFF181C24L,
+                    size = 5f,
+                    opacity = 1f,
+                    points = listOf(StrokePoint(80f, 120f, 0.8f), StrokePoint(260f, 180f, 0.9f))
+                ),
+                StrokeItem(
+                    id = "st_page2",
+                    tool = ToolType.HIGHLIGHTER,
+                    colorArgb = 0xFFFACC15L,
+                    size = 20f,
+                    opacity = 0.45f,
+                    // Far down vertically -> spans onto page 2+ of A4
+                    points = listOf(StrokePoint(100f, 1950f, 0.8f), StrokePoint(420f, 2050f, 0.8f))
+                )
+            ),
+            texts = listOf(
+                TextBoxItem("tx_1", "Murmur grading notes", 90f, 240f, 22f, 1f, 0xFF181C24L)
+            ),
+            images = listOf(
+                PlacedImageItem(
+                    id = "im_1",
+                    fileName = imgFileName,
+                    x = 120f,
+                    y = 340f,
+                    width = dims.first.toFloat(),
+                    height = dims.second.toFloat()
+                )
+            ),
+            shapes = listOf(
+                com.savindu.slate.model.ShapeItem(
+                    id = "sh_1",
+                    kind = com.savindu.slate.model.ShapeKind.ROUNDED_RECT,
+                    x = 100f,
+                    y = 520f,
+                    width = 240f,
+                    height = 110f,
+                    strokeColorArgb = 0xFF2563EBL,
+                    text = "A4 Diagram Box"
+                )
+            ),
+            pageTemplate = com.savindu.slate.model.PageTemplate.RULED
+        )
+
+        // 2. Encode & decode .slate with embedded image assets (Share Option 1)
+        val exportedBytes = com.savindu.slate.data.SlateExportManager.encodeSlateWithEmbeddedAssets(doc) { name ->
+            repo.getImageFile(name).takeIf { it.exists() }?.readBytes()
+        }
+        assertTrue(exportedBytes.isNotEmpty())
+
+        // Delete local image file to prove import restores it from embedded SAST trailer
+        repo.getImageFile(imgFileName).delete()
+        assertFalse(repo.getImageFile(imgFileName).exists())
+
+        val importedDoc = repo.importSlateFromBytes(exportedBytes, isDarkCanvas = false)
+        assertNotNull(importedDoc)
+        assertEquals("Cardiology Lecture", importedDoc!!.title)
+        assertEquals(2, importedDoc.strokes.size)
+        assertEquals(1, importedDoc.shapes.size)
+        assertTrue(repo.getImageFile(imgFileName).exists())
+
+        // 3. Multi-page A4 PDF export (Share Option 2: 595 x 842 pt pages)
+        val pageRects = com.savindu.slate.data.SlateExportManager.computeA4PageWorldRects(doc)
+        assertTrue("Tall vertical note should paginate into >= 2 A4 pages", pageRects.size >= 2)
+        val firstRatio = pageRects.first().height / pageRects.first().width
+        val expectedA4Ratio = com.savindu.slate.data.SlateExportManager.A4_HEIGHT_PT.toFloat() /
+            com.savindu.slate.data.SlateExportManager.A4_WIDTH_PT.toFloat()
+        assertEquals(expectedA4Ratio, firstRatio, 0.02f)
+
+        val pdfOut = java.io.File(context.cacheDir, "test_a4_export.pdf")
+        val pageCount = com.savindu.slate.data.SlateExportManager.renderDocumentToA4PdfFile(
+            context = context,
+            document = doc,
+            imageLookup = { name -> repo.getImageBitmapSync(name) },
+            isDarkCanvas = false,
+            solidBackgroundArgb = 0xFFF7F8FA.toInt(),
+            outFile = pdfOut
+        )
+        assertTrue(pageCount >= 2)
+        assertTrue(pdfOut.exists() && pdfOut.length() > 256L)
+        val pdfHeader = pdfOut.inputStream().use { inp ->
+            val buf = ByteArray(5)
+            inp.read(buf)
+            String(buf, Charsets.US_ASCII)
+        }
+        assertEquals("%PDF-", pdfHeader)
+        pdfOut.delete()
+
+        // 4. Share link URL parsing & external shared sync metadata persistence (Share Option 3)
+        assertEquals(
+            "1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+            com.savindu.slate.data.SlateExportManager.extractDriveFileId(
+                "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/view?usp=sharing"
+            )
+        )
+        assertEquals(
+            "1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+            com.savindu.slate.data.SlateExportManager.extractDriveFileId(
+                "Edit \"Cardiology Lecture\" in Google Drive with Slate:\nhttps://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/view?usp=sharing"
+            )
+        )
+
+        val syncStore = SyncMetadataStore(context)
+        syncStore.updateState { s ->
+            s.copy(
+                records = s.records + (
+                    "shared_collab_1" to SyncMetadataStore.SlateSyncRecord(
+                        slateId = "shared_collab_1",
+                        driveFileId = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+                        isSharedExternal = true
+                    )
+                )
+            )
+        }
+        val reloadedSync = SyncMetadataStore(context).readState()
+        assertEquals(true, reloadedSync.records["shared_collab_1"]?.isSharedExternal)
+
+        // Deleting an external shared slate locally must NOT queue owner's Drive file for trashing
+        syncStore.recordLocalSlateDeletion("shared_collab_1", deletedAtMs = 55_000L)
+        val afterDelete = SyncMetadataStore(context).readState()
+        assertFalse("1AbCdEfGhIjKlMnOpQrStUvWxYz012345" in afterDelete.pendingTrashFileIds)
+    }
+
+    @Test
+    fun `samsung spen hold to erase and moveable favourites bar placement persist and work`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        // 1. Samsung device detection helper
+        assertTrue(com.savindu.slate.viewmodel.SlateViewModel.checkIsSamsungDevice("samsung", "samsung"))
+        assertTrue(com.savindu.slate.viewmodel.SlateViewModel.checkIsSamsungDevice("Samsung", "Galaxy"))
+        assertFalse(com.savindu.slate.viewmodel.SlateViewModel.checkIsSamsungDevice("Google", "google"))
+
+        // 2. Stylus side button hold-to-erase gating using real Android MotionEvent.BUTTON_STYLUS_PRIMARY
+        val stylusBtnPressed = androidx.compose.ui.input.pointer.PointerButtons(
+            android.view.MotionEvent.BUTTON_STYLUS_PRIMARY
+        )
+        val noBtnPressed = androidx.compose.ui.input.pointer.PointerButtons(0)
+
+        assertTrue(
+            com.savindu.slate.ui.board.isStylusHoldEraseActive(
+                pointerType = androidx.compose.ui.input.pointer.PointerType.Stylus,
+                buttons = stylusBtnPressed,
+                isSamsungDevice = true,
+                sPenHoldToErase = true
+            )
+        )
+        assertTrue(
+            com.savindu.slate.ui.board.isStylusHoldEraseActive(
+                pointerType = androidx.compose.ui.input.pointer.PointerType.Eraser,
+                buttons = noBtnPressed,
+                isSamsungDevice = true,
+                sPenHoldToErase = true
+            )
+        )
+        assertFalse(
+            com.savindu.slate.ui.board.isStylusHoldEraseActive(
+                pointerType = androidx.compose.ui.input.pointer.PointerType.Stylus,
+                buttons = stylusBtnPressed,
+                isSamsungDevice = false,
+                sPenHoldToErase = true
+            )
+        )
+        assertFalse(
+            com.savindu.slate.ui.board.isStylusHoldEraseActive(
+                pointerType = androidx.compose.ui.input.pointer.PointerType.Stylus,
+                buttons = stylusBtnPressed,
+                isSamsungDevice = true,
+                sPenHoldToErase = false
+            )
+        )
+        assertFalse(
+            com.savindu.slate.ui.board.isStylusHoldEraseActive(
+                pointerType = androidx.compose.ui.input.pointer.PointerType.Stylus,
+                buttons = noBtnPressed,
+                isSamsungDevice = true,
+                sPenHoldToErase = true
+            )
+        )
+
+        // 3. Toggle S-Pen hold to erase & verify state + disk persistence
+        assertTrue(vm.homeState.value.sPenHoldToErase)
+        vm.toggleSPenHoldToErase()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertFalse(vm.homeState.value.sPenHoldToErase)
+        assertFalse(vm.boardState.value.sPenHoldToErase)
+        for (i in 0 until 20) {
+            if (!repo.loadPreferences().sPenHoldToErase) break
+            Thread.sleep(20)
+        }
+        assertFalse(repo.loadPreferences().sPenHoldToErase)
+
+        vm.toggleSPenHoldToErase()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(vm.homeState.value.sPenHoldToErase)
+        for (i in 0 until 20) {
+            if (repo.loadPreferences().sPenHoldToErase) break
+            Thread.sleep(20)
+        }
+        assertTrue(repo.loadPreferences().sPenHoldToErase)
+
+        // 4. Moveable favourites bar docking (left/right) and vertical bias persistence
+        assertFalse(vm.boardState.value.favouritesOnLeft)
+        assertEquals(0.5f, vm.boardState.value.favouritesVerticalBias, 0.01f)
+
+        vm.updateFavouritesBarPlacement(onLeft = true, verticalBias = 0.24f)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(vm.boardState.value.favouritesOnLeft)
+        assertEquals(0.24f, vm.boardState.value.favouritesVerticalBias, 0.01f)
+
+        for (i in 0 until 20) {
+            if (repo.loadPreferences().favouritesOnLeft) break
+            Thread.sleep(20)
+        }
+        val reloadedPrefs = repo.loadPreferences()
+        assertTrue(reloadedPrefs.favouritesOnLeft)
+        assertEquals(0.24f, reloadedPrefs.favouritesVerticalBias, 0.01f)
+
+        // 5. Commit S-Pen hold-to-erase stroke while PEN remains the active tool
+        val created = repo.createNewSlate("S-Pen Test")
+        vm.openBoard(created.id)
+        for (i in 0 until 30) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (vm.boardState.value.slateId == created.id) break
+            Thread.sleep(20)
+        }
+
+        assertEquals(ToolType.PEN, vm.boardState.value.activeTool)
+        vm.commitStroke(
+            points = listOf(StrokePoint(50f, 80f, 0.8f), StrokePoint(160f, 80f, 0.8f)),
+            forceEraser = false
+        )
+        vm.commitStroke(
+            points = listOf(StrokePoint(100f, 50f, 0.8f), StrokePoint(100f, 120f, 0.8f)),
+            forceEraser = true
+        )
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val strokes = vm.boardState.value.strokes
+        assertEquals(2, strokes.size)
+        assertEquals(ToolType.PEN, strokes[0].tool)
+        assertEquals(ToolType.ERASER, strokes[1].tool)
+        // Active tool remains PEN after lifting S-Pen
+        assertEquals(ToolType.PEN, vm.boardState.value.activeTool)
+    }
+}

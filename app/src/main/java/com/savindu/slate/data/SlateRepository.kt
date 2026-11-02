@@ -21,6 +21,7 @@ import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.TextBoxItem
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
+import com.savindu.slate.sync.SlateCrdtMerger
 import com.savindu.slate.ui.canvas.StrokeRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -116,6 +117,9 @@ class SlateRepository(private val context: Context) {
                 null
             }
         }
+
+        internal fun readDocumentFromDataInput(inp: DataInputStream): SlateDocument? =
+            readDocumentStream(inp)
 
         private fun writeDocumentStream(out: DataOutputStream, doc: SlateDocument) {
             out.writeInt(MAGIC)
@@ -427,7 +431,11 @@ class SlateRepository(private val context: Context) {
         val activeFavouriteIndex: Int,
         val handDrawEnabled: Boolean = false,
         val lockHorizontalScroll: Boolean = false,
-        val lockVerticalScroll: Boolean = false
+        val lockVerticalScroll: Boolean = false,
+        val zoomLocked: Boolean = false,
+        val favouritesOnLeft: Boolean = false,
+        val favouritesVerticalBias: Float = 0.5f,
+        val sPenHoldToErase: Boolean = true
     )
 
     private fun resolveExistingSlateFileUnlocked(slateId: String): File? {
@@ -533,6 +541,26 @@ class SlateRepository(private val context: Context) {
                     } catch (_: Exception) {
                         false
                     }
+                    val zoomLocked = try {
+                        if (inp.available() > 0) inp.readBoolean() else false
+                    } catch (_: Exception) {
+                        false
+                    }
+                    val favouritesOnLeft = try {
+                        if (inp.available() > 0) inp.readBoolean() else false
+                    } catch (_: Exception) {
+                        false
+                    }
+                    val favouritesVerticalBias = try {
+                        if (inp.available() > 0) inp.readFloat().coerceIn(0f, 1f) else 0.5f
+                    } catch (_: Exception) {
+                        0.5f
+                    }
+                    val sPenHoldToErase = try {
+                        if (inp.available() > 0) inp.readBoolean() else true
+                    } catch (_: Exception) {
+                        true
+                    }
                     val validFavs = if (rawCount in 0..12) favs else DefaultFavourites
                     val safeIdx = if (validFavs.isEmpty()) {
                         -1
@@ -545,7 +573,11 @@ class SlateRepository(private val context: Context) {
                         activeFavouriteIndex = safeIdx,
                         handDrawEnabled = handDraw,
                         lockHorizontalScroll = lockHorizontal,
-                        lockVerticalScroll = lockVertical
+                        lockVerticalScroll = lockVertical,
+                        zoomLocked = zoomLocked,
+                        favouritesOnLeft = favouritesOnLeft,
+                        favouritesVerticalBias = favouritesVerticalBias,
+                        sPenHoldToErase = sPenHoldToErase
                     )
                 }
             } catch (_: Exception) {
@@ -578,6 +610,10 @@ class SlateRepository(private val context: Context) {
                     out.writeBoolean(prefs.handDrawEnabled)
                     out.writeBoolean(prefs.lockHorizontalScroll)
                     out.writeBoolean(prefs.lockVerticalScroll)
+                    out.writeBoolean(prefs.zoomLocked)
+                    out.writeBoolean(prefs.favouritesOnLeft)
+                    out.writeFloat(prefs.favouritesVerticalBias.coerceIn(0f, 1f))
+                    out.writeBoolean(prefs.sPenHoldToErase)
                 }
                 tmp.renameTo(prefsFile)
             } catch (_: Exception) {
@@ -1344,4 +1380,97 @@ class SlateRepository(private val context: Context) {
             null
         }
     }
+
+    /**
+     * Exports [document] in its original `.slate` format (including any embedded `img_h_*.webp` images)
+     * to `cacheDir/exports/<Title>.slate` and returns a shareable [FileProvider] Uri.
+     */
+    suspend fun exportOriginalSlateToShareUri(document: SlateDocument): Uri? =
+        withContext(Dispatchers.IO) {
+            try {
+                val bundleBytes = ioMutex.withLock {
+                    val hashedDoc = ensureContentAddressedImagesUnlocked(document)
+                    SlateExportManager.encodeSlateWithEmbeddedAssets(hashedDoc) { fileName ->
+                        val imgFile = File(imagesDir, fileName)
+                        if (imgFile.exists() && imgFile.length() > 0L) imgFile.readBytes() else null
+                    }
+                }
+                val safeStem = SlateExportManager.sanitizeExportFileStem(document.title, "slate_note")
+                SlateExportManager.exportBytesToShareUri(
+                    context = context,
+                    bytes = bundleBytes,
+                    fileNameWithExt = "$safeStem.slate"
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /**
+     * Exports [document] as a multi-page ISO A4 PDF (`595 x 842` pt) to `cacheDir/exports/<Title>.pdf`
+     * and returns a shareable [FileProvider] Uri.
+     */
+    suspend fun exportPdfA4ToShareUri(
+        document: SlateDocument,
+        isDarkCanvas: Boolean,
+        solidBackgroundArgb: Int
+    ): Uri? = withContext(Dispatchers.IO) {
+        try {
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            exportDir.listFiles()?.forEach { it.delete() }
+            val safeStem = SlateExportManager.sanitizeExportFileStem(document.title, "slate_note")
+            val outFile = File(exportDir, "$safeStem.pdf")
+            SlateExportManager.renderDocumentToA4PdfFile(
+                context = context,
+                document = document,
+                imageLookup = { getImageBitmapSync(it) },
+                isDarkCanvas = isDarkCanvas,
+                solidBackgroundArgb = solidBackgroundArgb,
+                outFile = outFile
+            )
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                outFile
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Imports an external `.slate` file from [uri] (unpacking any embedded `SAST` images and
+     * CRDT-merging if a slate with the same ID already exists locally).
+     */
+    suspend fun importSlateFromUri(uri: Uri, isDarkCanvas: Boolean): SlateDocument? =
+        withContext(Dispatchers.IO) {
+            try {
+                val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@withContext null
+                importSlateFromBytes(rawBytes, isDarkCanvas)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    suspend fun importSlateFromBytes(rawBytes: ByteArray, isDarkCanvas: Boolean): SlateDocument? =
+        withContext(Dispatchers.IO) {
+            val bundle = SlateExportManager.decodeSlateWithEmbeddedAssets(rawBytes)
+                ?: return@withContext null
+            for ((imgName, imgBytes) in bundle.embeddedImages) {
+                saveDownloadedImageBytes(imgName, imgBytes)
+            }
+            val existing = loadSlate(bundle.document.id)
+            val docToSave = if (existing != null) {
+                SlateCrdtMerger.mergeDocuments(existing, bundle.document)
+            } else {
+                // Clear foreign folder ID that may not exist on this device
+                bundle.document.copy(folderId = null, folderUpdatedAt = 0L)
+            }
+            saveSlate(
+                doc = docToSave,
+                isDarkCanvas = isDarkCanvas,
+                preserveExactVersion = existing == null
+            )
+        }
 }

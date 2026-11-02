@@ -69,7 +69,13 @@ enum class SlateIconType {
     CHEVRON_DOWN,
     TEMPLATE,
     LOCK_HORIZONTAL,
-    LOCK_VERTICAL
+    LOCK_VERTICAL,
+    LOCK,
+    UNLOCK,
+    FILE_SLATE,
+    PDF_DOC,
+    LINK,
+    SPEN_BUTTON
 }
 
 /**
@@ -146,6 +152,12 @@ fun SlateVectorIcon(
             SlateIconType.TEMPLATE -> drawTemplateIcon(w, h, tint, stroke)
             SlateIconType.LOCK_HORIZONTAL -> drawLockHorizontal(w, h, tint, stroke)
             SlateIconType.LOCK_VERTICAL -> drawLockVertical(w, h, tint, stroke)
+            SlateIconType.LOCK -> drawPadlockClosed(w, h, tint, stroke)
+            SlateIconType.UNLOCK -> drawPadlockOpen(w, h, tint, stroke)
+            SlateIconType.FILE_SLATE -> drawFileSlate(w, h, tint, stroke)
+            SlateIconType.PDF_DOC -> drawPdfDoc(w, h, tint, stroke)
+            SlateIconType.LINK -> drawChainLink(w, h, tint, stroke)
+            SlateIconType.SPEN_BUTTON -> drawSPenButton(w, h, tint, stroke)
         }
     }
 }
@@ -1089,3 +1101,178 @@ private fun DrawScope.drawLockVertical(w: Float, h: Float, tint: Color, stroke: 
     }
     drawPath(shackle, tint, style = stroke)
 }
+
+private fun DrawScope.drawPadlockClosed(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.23f, h * 0.44f),
+        size = Size(w * 0.54f, h * 0.40f),
+        cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+        style = stroke
+    )
+    val shackle = Path().apply {
+        moveTo(w * 0.33f, h * 0.44f)
+        lineTo(w * 0.33f, h * 0.31f)
+        quadraticTo(w * 0.33f, h * 0.16f, w * 0.50f, h * 0.16f)
+        quadraticTo(w * 0.67f, h * 0.16f, w * 0.67f, h * 0.31f)
+        lineTo(w * 0.67f, h * 0.44f)
+    }
+    drawPath(shackle, tint, style = stroke)
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.50f, h * 0.59f),
+        end = Offset(w * 0.50f, h * 0.69f),
+        strokeWidth = stroke.width * 1.1f,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawPadlockOpen(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.23f, h * 0.46f),
+        size = Size(w * 0.54f, h * 0.38f),
+        cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+        style = stroke
+    )
+    val shackle = Path().apply {
+        moveTo(w * 0.34f, h * 0.46f)
+        lineTo(w * 0.34f, h * 0.30f)
+        quadraticTo(w * 0.34f, h * 0.15f, w * 0.52f, h * 0.15f)
+        quadraticTo(w * 0.69f, h * 0.15f, w * 0.70f, h * 0.29f)
+    }
+    drawPath(shackle, tint, style = stroke)
+    drawCircle(
+        color = tint,
+        radius = stroke.width * 0.72f,
+        center = Offset(w * 0.50f, h * 0.65f)
+    )
+}
+
+private fun DrawScope.drawFileSlate(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val page = Path().apply {
+        moveTo(w * 0.24f, h * 0.16f)
+        lineTo(w * 0.58f, h * 0.16f)
+        lineTo(w * 0.76f, h * 0.34f)
+        lineTo(w * 0.76f, h * 0.84f)
+        lineTo(w * 0.24f, h * 0.84f)
+        close()
+    }
+    drawPath(page, tint, style = stroke)
+    val fold = Path().apply {
+        moveTo(w * 0.57f, h * 0.16f)
+        lineTo(w * 0.57f, h * 0.34f)
+        lineTo(w * 0.76f, h * 0.34f)
+    }
+    drawPath(fold, tint, style = stroke)
+    // Signature ink wave inside the .slate file icon
+    val wave = Path().apply {
+        moveTo(w * 0.34f, h * 0.62f)
+        quadraticTo(w * 0.44f, h * 0.47f, w * 0.52f, h * 0.58f)
+        quadraticTo(w * 0.60f, h * 0.69f, w * 0.66f, h * 0.52f)
+    }
+    drawPath(wave, tint, style = stroke)
+}
+
+private fun DrawScope.drawPdfDoc(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val page = Path().apply {
+        moveTo(w * 0.24f, h * 0.15f)
+        lineTo(w * 0.58f, h * 0.15f)
+        lineTo(w * 0.76f, h * 0.33f)
+        lineTo(w * 0.76f, h * 0.85f)
+        lineTo(w * 0.24f, h * 0.85f)
+        close()
+    }
+    drawPath(page, tint, style = stroke)
+    val fold = Path().apply {
+        moveTo(w * 0.57f, h * 0.15f)
+        lineTo(w * 0.57f, h * 0.33f)
+        lineTo(w * 0.76f, h * 0.33f)
+    }
+    drawPath(fold, tint, style = stroke)
+    // A4 ruled lines indicator inside PDF page
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.35f, h * 0.48f),
+        end = Offset(w * 0.65f, h * 0.48f),
+        strokeWidth = stroke.width * 0.9f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.35f, h * 0.60f),
+        end = Offset(w * 0.65f, h * 0.60f),
+        strokeWidth = stroke.width * 0.9f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.35f, h * 0.72f),
+        end = Offset(w * 0.54f, h * 0.72f),
+        strokeWidth = stroke.width * 0.9f,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawChainLink(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val leftLoop = Path().apply {
+        moveTo(w * 0.44f, h * 0.62f)
+        lineTo(w * 0.34f, h * 0.72f)
+        quadraticTo(w * 0.22f, h * 0.84f, w * 0.16f, h * 0.72f)
+        quadraticTo(w * 0.10f, h * 0.60f, w * 0.22f, h * 0.48f)
+        lineTo(w * 0.34f, h * 0.36f)
+        quadraticTo(w * 0.44f, h * 0.26f, w * 0.54f, h * 0.36f)
+    }
+    drawPath(leftLoop, tint, style = stroke)
+
+    val rightLoop = Path().apply {
+        moveTo(w * 0.56f, h * 0.38f)
+        lineTo(w * 0.66f, h * 0.28f)
+        quadraticTo(w * 0.78f, h * 0.16f, w * 0.84f, h * 0.28f)
+        quadraticTo(w * 0.90f, h * 0.40f, w * 0.78f, h * 0.52f)
+        lineTo(w * 0.66f, h * 0.64f)
+        quadraticTo(w * 0.56f, h * 0.74f, w * 0.46f, h * 0.64f)
+    }
+    drawPath(rightLoop, tint, style = stroke)
+
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.39f, h * 0.61f),
+        end = Offset(w * 0.61f, h * 0.39f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawSPenButton(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Sleek tilted stylus body
+    val body = Path().apply {
+        moveTo(w * 0.16f, h * 0.84f)
+        lineTo(w * 0.24f, h * 0.62f)
+        lineTo(w * 0.68f, h * 0.18f)
+        quadraticTo(w * 0.76f, h * 0.12f, w * 0.84f, h * 0.20f)
+        quadraticTo(w * 0.90f, h * 0.28f, w * 0.82f, h * 0.36f)
+        lineTo(w * 0.38f, h * 0.80f)
+        close()
+    }
+    drawPath(body, tint, style = stroke)
+
+    // Raised S-Pen side button pill along the upper edge of the barrel
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.43f, h * 0.34f),
+        end = Offset(w * 0.56f, h * 0.21f),
+        strokeWidth = stroke.width * 1.35f,
+        cap = StrokeCap.Round
+    )
+
+    // Subtle dashed erase indicator line beneath the stylus tip
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.44f, h * 0.84f),
+        end = Offset(w * 0.80f, h * 0.84f),
+        strokeWidth = stroke.width * 0.95f,
+        cap = StrokeCap.Round
+    )
+}
+

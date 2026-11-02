@@ -1,8 +1,11 @@
 package com.savindu.slate.ui.board
 
+import android.app.Activity
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -59,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,8 +91,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerButtons
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -153,6 +162,19 @@ private data class CanvasPastePrompt(
     val worldPos: Offset
 )
 
+internal fun isStylusHoldEraseActive(
+    pointerType: PointerType,
+    buttons: PointerButtons,
+    isSamsungDevice: Boolean,
+    sPenHoldToErase: Boolean
+): Boolean {
+    if (!isSamsungDevice || !sPenHoldToErase) return false
+    if (pointerType == PointerType.Eraser) return true
+    // On Android Compose UI, MotionEvent.BUTTON_STYLUS_PRIMARY maps to buttons.isPrimaryPressed
+    // and MotionEvent.BUTTON_STYLUS_SECONDARY maps to buttons.isSecondaryPressed
+    return pointerType == PointerType.Stylus && (buttons.isPrimaryPressed || buttons.isSecondaryPressed)
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun BoardScreen(
@@ -160,7 +182,9 @@ fun BoardScreen(
     uiState: BoardUiState,
     viewModel: SlateViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToNewSlate: (String) -> Unit
+    onNavigateToNewSlate: (String) -> Unit,
+    onLaunchDriveConsent: (PendingIntent) -> Unit = {},
+    onLaunchDriveActivityConsent: (Intent) -> Unit = {}
 ) {
     val context = LocalContext.current
     val palette = LocalSlatePalette.current
@@ -182,6 +206,7 @@ fun BoardScreen(
     var liveShapeDrag by remember { mutableStateOf<Pair<Offset, Offset>?>(null) }
     var selectionDragOffsetWorld by remember { mutableStateOf(Offset.Zero) }
     var eraserCursorWorld by remember { mutableStateOf<Offset?>(null) }
+    var isLiveSPenErase by remember { mutableStateOf(false) }
 
     // Offscreen bitmap cache for completed strokes (high performance on large boards)
     val strokeBitmapCache = remember(slateId) { StrokeBitmapCache() }
@@ -327,12 +352,40 @@ fun BoardScreen(
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                         .pointerInput(slateId) {
                             awaitEachGesture {
-                                val firstDown = awaitPointerEvent().changes.firstOrNull { it.changedToDown() }
-                                    ?: return@awaitEachGesture
+                                val firstEvent = awaitPointerEvent()
+                                val firstDown = firstEvent.changes.firstOrNull { it.changedToDown() }
+                                if (firstDown == null) {
+                                    val hoverPtr = firstEvent.changes.firstOrNull()
+                                    if (hoverPtr != null &&
+                                        firstEvent.type != PointerEventType.Exit &&
+                                        isStylusHoldEraseActive(
+                                            pointerType = hoverPtr.type,
+                                            buttons = firstEvent.buttons,
+                                            isSamsungDevice = currentState.isSamsungDevice,
+                                            sPenHoldToErase = currentState.sPenHoldToErase
+                                        )
+                                    ) {
+                                        eraserCursorWorld = screenToWorld(
+                                            hoverPtr.position,
+                                            currentState.zoomScale,
+                                            currentState.panOffset
+                                        )
+                                    } else if (eraserCursorWorld != null) {
+                                        eraserCursorWorld = null
+                                    }
+                                    return@awaitEachGesture
+                                }
 
                                 val downTime = System.currentTimeMillis()
                                 val isStylus = firstDown.type == PointerType.Stylus ||
                                     firstDown.type == PointerType.Eraser
+                                val sPenHoldEraseStroke = isStylusHoldEraseActive(
+                                    pointerType = firstDown.type,
+                                    buttons = firstEvent.buttons,
+                                    isSamsungDevice = currentState.isSamsungDevice,
+                                    sPenHoldToErase = currentState.sPenHoldToErase
+                                )
+                                isLiveSPenErase = sPenHoldEraseStroke
 
                                 var maxPointersSeen = 1
                                 var totalMovementPx = 0f
@@ -345,7 +398,7 @@ fun BoardScreen(
                                 var deferredLineErasePending = false
                                 val longPressTimeoutMs = 420L
                                 val longPressSlopPx = 12.dp.toPx()
-                                var longPressEligible = true
+                                var longPressEligible = !sPenHoldEraseStroke
                                 var longPressTriggered = false
                                 val startScreenPos = firstDown.position
 
@@ -370,7 +423,30 @@ fun BoardScreen(
                                     currentState.panOffset
                                 )
 
-                                if (isSelectTool) {
+                                if (sPenHoldEraseStroke) {
+                                    firstDown.consume()
+                                    if (currentState.selectedImageId != null ||
+                                        currentState.editingTextId != null ||
+                                        currentState.selectedShapeId != null ||
+                                        currentState.editingShapeId != null ||
+                                        currentState.hasLassoSelection
+                                    ) {
+                                        viewModel.dismissPopoversAndSelections()
+                                    }
+                                    viewModel.setActivelyDrawing(true)
+                                    livePoints.clear()
+                                    eraserCursorWorld = startWorld
+                                    val p0 = StrokePoint(
+                                        x = startWorld.x,
+                                        y = startWorld.y,
+                                        pressure = firstDown.pressure.coerceIn(0.05f, 1.5f)
+                                    )
+                                    if (currentState.eraserMode == EraserMode.LINE) {
+                                        viewModel.eraseLineAt(startWorld.x, startWorld.y)
+                                    } else {
+                                        livePoints.add(p0)
+                                    }
+                                } else if (isSelectTool) {
                                     firstDown.consume()
                                     val existingBounds = currentState.selectionBoundsWorld
                                     val hitPad = 16f / currentState.zoomScale.coerceAtLeast(0.2f)
@@ -406,7 +482,8 @@ fun BoardScreen(
                                         y = startWorld.y,
                                         pressure = firstDown.pressure.coerceIn(0.05f, 1.5f)
                                     )
-                                    val effectiveEraser = firstDown.type == PointerType.Eraser ||
+                                    val hardwareEraserAllowed = !currentState.isSamsungDevice || currentState.sPenHoldToErase
+                                    val effectiveEraser = (firstDown.type == PointerType.Eraser && hardwareEraserAllowed) ||
                                         currentState.activeTool == ToolType.ERASER
 
                                     if (effectiveEraser) {
@@ -420,11 +497,11 @@ fun BoardScreen(
                                     } else {
                                         livePoints.add(p0)
                                     }
-                                } else {
+                                } else if (!currentState.zoomLocked) {
                                     singleFingerPanMode = true
                                 }
 
-                                var prevCentroid: Offset? = startScreenPos
+                                var prevCentroid: Offset? = if (singleFingerPanMode) startScreenPos else null
                                 var prevSpan: Float? = null
                                 var lastMoveScreenPos: Offset = startScreenPos
 
@@ -502,6 +579,7 @@ fun BoardScreen(
                                             isShapeDrawingMode = false
                                             deferredLineErasePending = false
                                             eraserCursorWorld = null
+                                            isLiveSPenErase = false
                                             viewModel.setActivelyDrawing(false)
                                         }
                                         switchedToTransform = true
@@ -532,7 +610,7 @@ fun BoardScreen(
                                             var newScale = currentState.zoomScale
                                             var newOffset = currentState.panOffset + effectivePanDelta
 
-                                            if (span != null && prevSpan != null && prevSpan!! > 8f) {
+                                            if (!currentState.zoomLocked && span != null && prevSpan != null && prevSpan!! > 8f) {
                                                 val zoomFactor = span / prevSpan!!
                                                 if (kotlin.math.abs(zoomFactor - 1f) > 0.002f) {
                                                     val clampedScale = (newScale * zoomFactor).coerceIn(0.20f, 6.0f)
@@ -558,7 +636,7 @@ fun BoardScreen(
                                         prevCentroid = centroid
                                         prevSpan = span
                                         activeChanges.forEach { if (it.positionChanged()) it.consume() }
-                                    } else if (isSelectTool && !switchedToTransform) {
+                                    } else if (!sPenHoldEraseStroke && isSelectTool && !switchedToTransform) {
                                         val pointer = activeChanges.first()
                                         val deltaPx = hypot(
                                             pointer.position.x - startScreenPos.x,
@@ -615,7 +693,7 @@ fun BoardScreen(
                                             }
                                         }
                                         pointer.consume()
-                                    } else if (isShapeDrawingMode && !switchedToTransform) {
+                                    } else if (!sPenHoldEraseStroke && isShapeDrawingMode && !switchedToTransform) {
                                         val pointer = activeChanges.first()
                                         val deltaPx = hypot(
                                             pointer.position.x - startScreenPos.x,
@@ -632,7 +710,7 @@ fun BoardScreen(
                                         )
                                         liveShapeDrag = startWorld to currWorld
                                         pointer.consume()
-                                    } else if (isDrawingInput && !switchedToTransform) {
+                                    } else if ((sPenHoldEraseStroke || isDrawingInput) && !switchedToTransform) {
                                         val pointer = activeChanges.first()
                                         val deltaPx = hypot(
                                             pointer.position.x - startScreenPos.x,
@@ -643,7 +721,9 @@ fun BoardScreen(
                                             longPressEligible = false
                                         }
 
-                                        val effectiveEraser = pointer.type == PointerType.Eraser ||
+                                        val hardwareEraserAllowed = !currentState.isSamsungDevice || currentState.sPenHoldToErase
+                                        val effectiveEraser = sPenHoldEraseStroke ||
+                                            (pointer.type == PointerType.Eraser && hardwareEraserAllowed) ||
                                             currentState.activeTool == ToolType.ERASER
 
                                         if (deferredLineErasePending && totalMovementPx > 3f) {
@@ -684,6 +764,21 @@ fun BoardScreen(
                                             appendFilteredPoint(livePoints, currWorld, pointer.pressure)
                                         }
                                         pointer.consume()
+                                    } else {
+                                        // Zoom lock is active and hand-draw is off: 1-finger drag does not scroll;
+                                        // track movement so stationary hold-to-paste still works while drags cancel cleanly.
+                                        val pointer = activeChanges.first()
+                                        val deltaPx = hypot(
+                                            pointer.position.x - startScreenPos.x,
+                                            pointer.position.y - startScreenPos.y
+                                        )
+                                        totalMovementPx = max(totalMovementPx, deltaPx)
+                                        if (totalMovementPx > longPressSlopPx) {
+                                            longPressEligible = false
+                                        }
+                                        if (pointer.positionChanged()) {
+                                            pointer.consume()
+                                        }
                                     }
 
                                     val nextPressedCount = event.changes.count { it.pressed }
@@ -695,6 +790,8 @@ fun BoardScreen(
 
                                 val elapsedMs = System.currentTimeMillis() - downTime
                                 eraserCursorWorld = null
+                                val commitForceEraser = sPenHoldEraseStroke
+                                isLiveSPenErase = false
 
                                 if (longPressTriggered) {
                                     livePoints.clear()
@@ -703,12 +800,12 @@ fun BoardScreen(
                                     selectionDragOffsetWorld = Offset.Zero
                                     deferredLineErasePending = false
                                     viewModel.setActivelyDrawing(false)
-                                } else if (!switchedToTransform && isShapeDrawingMode) {
+                                } else if (!switchedToTransform && !commitForceEraser && isShapeDrawingMode) {
                                     val drag = liveShapeDrag
                                     liveShapeDrag = null
                                     val endWorld = if (totalMovementPx < 14f) null else drag?.second
                                     viewModel.placeOrCreateShape(startWorld, endWorld)
-                                } else if (!switchedToTransform && isSelectTool) {
+                                } else if (!switchedToTransform && !commitForceEraser && isSelectTool) {
                                     if (isMovingSelectionMode) {
                                         val finalDelta = accumulatedMoveWorld
                                         if (hypot(finalDelta.x, finalDelta.y) > 0.4f) {
@@ -737,14 +834,14 @@ fun BoardScreen(
                                 } else if (!switchedToTransform && livePoints.isNotEmpty()) {
                                     val committed = livePoints.toList()
                                     livePoints.clear()
-                                    viewModel.commitStroke(committed)
+                                    viewModel.commitStroke(committed, forceEraser = commitForceEraser)
                                     viewModel.setActivelyDrawing(false)
                                 } else {
                                     liveLassoPoints.clear()
                                     liveShapeDrag = null
                                     selectionDragOffsetWorld = Offset.Zero
                                     viewModel.setActivelyDrawing(false)
-                                    if (elapsedMs < 340L && totalMovementPx < 26f) {
+                                    if (!commitForceEraser && elapsedMs < 340L && totalMovementPx < 26f) {
                                         when (maxPointersSeen) {
                                             2 -> viewModel.undo()
                                             3 -> viewModel.redo()
@@ -868,7 +965,7 @@ fun BoardScreen(
                             translate(uiState.panOffset.x, uiState.panOffset.y)
                             scale(uiState.zoomScale, uiState.zoomScale, pivot = Offset.Zero)
                         }) {
-                            val liveTool = if (uiState.activeTool == ToolType.ERASER) {
+                            val liveTool = if (uiState.activeTool == ToolType.ERASER || isLiveSPenErase) {
                                 ToolType.ERASER
                             } else {
                                 uiState.activeTool
@@ -1206,7 +1303,6 @@ fun BoardScreen(
                                 onUndoClick = viewModel::undo,
                                 onRedoClick = viewModel::redo,
                                 onImportClick = { viewModel.togglePopover(ActivePopover.IMPORT_MENU) },
-                                onTemplateClick = { viewModel.togglePopover(ActivePopover.TEMPLATE_MENU) },
                                 onSettingsClick = { viewModel.togglePopover(ActivePopover.BOARD_SETTINGS) },
                                 modifier = Modifier.align(Alignment.CenterEnd)
                             )
@@ -1264,7 +1360,6 @@ fun BoardScreen(
                                 onUndoClick = viewModel::undo,
                                 onRedoClick = viewModel::redo,
                                 onImportClick = { viewModel.togglePopover(ActivePopover.IMPORT_MENU) },
-                                onTemplateClick = { viewModel.togglePopover(ActivePopover.TEMPLATE_MENU) },
                                 onSettingsClick = { viewModel.togglePopover(ActivePopover.BOARD_SETTINGS) }
                             )
                         }
@@ -1476,20 +1571,61 @@ fun BoardScreen(
                         transformOrigin = TransformOrigin(0.92f, 0f)
                     ) {
                         val solidBgArgb = if (palette.isDark) 0xFF12151C.toInt() else 0xFFF7F8FA.toInt()
+                        val shareLinkCreatingMsg = stringResource(R.string.share_link_creating)
+                        val shareLinkSignInMsg = stringResource(R.string.share_link_sign_in_needed)
+                        val shareLinkBodyTemplate = stringResource(R.string.share_link_body_template)
+
                         ShareExportGlassPopover(
-                            onExportShare = { solidBg ->
+                            onShareDriveLink = {
+                                viewModel.shareEditableDriveLink(
+                                    activity = context.findBoardHostActivity(),
+                                    onLaunchConsent = onLaunchDriveConsent,
+                                    onLaunchActivityConsent = onLaunchDriveActivityConsent,
+                                    preparingNotice = shareLinkCreatingMsg,
+                                    signInNeededNotice = shareLinkSignInMsg
+                                ) { shareUrl, slateTitle ->
+                                    val shareBody = String.format(shareLinkBodyTemplate, slateTitle, shareUrl)
+                                    launchAndroidShareTextSheet(context, shareBody, slateTitle)
+                                }
+                            },
+                            onExportOriginalSlate = {
+                                viewModel.exportBoardOriginalSlate { shareUri ->
+                                    launchAndroidShareFileSheet(
+                                        context = context,
+                                        uri = shareUri,
+                                        mimeType = "application/octet-stream",
+                                        title = uiState.title
+                                    )
+                                }
+                            },
+                            onExportPdfA4 = {
+                                viewModel.exportBoardPdfA4(solidBgColorArgb = solidBgArgb) { shareUri ->
+                                    launchAndroidShareFileSheet(
+                                        context = context,
+                                        uri = shareUri,
+                                        mimeType = "application/pdf",
+                                        title = uiState.title
+                                    )
+                                }
+                            },
+                            onExportImage = {
                                 viewModel.exportBoardForShare(
-                                    solidBackground = solidBg,
+                                    solidBackground = true,
                                     solidBgColorArgb = solidBgArgb
                                 ) { shareUri ->
-                                    launchAndroidShareSheet(context, shareUri, uiState.title)
+                                    launchAndroidShareFileSheet(
+                                        context = context,
+                                        uri = shareUri,
+                                        mimeType = "image/png",
+                                        title = uiState.title
+                                    )
                                 }
                             }
                         )
                     }
                 }
 
-                // 5. RIGHT EDGE VERTICALLY CENTERED: Customizable Favourites Capsule
+                // 5. MOVEABLE VERTICAL FAVOURITES CAPSULE (Vertical-axis gliding + Left/Right side docking)
                 val isBrushToolSelected = uiState.activeTool == ToolType.PEN ||
                     uiState.activeTool == ToolType.HIGHLIGHTER
                 val isCurrentBrushSaved = uiState.matchingFavouriteIndex() >= 0
@@ -1498,10 +1634,165 @@ fun BoardScreen(
                     uiState.favourites.size < SlateViewModel.MAX_FAVOURITES
 
                 if (uiState.favourites.isNotEmpty() || canQuickAddCurrentBrush) {
+                    val density = LocalDensity.current
+                    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+                    var favBarSize by remember { mutableStateOf(IntSize.Zero) }
+                    var isDraggingFavBar by remember { mutableStateOf(false) }
+                    var dragFavXPx by remember { mutableFloatStateOf(0f) }
+                    var dragFavYPx by remember { mutableFloatStateOf(0f) }
+
+                    val edgeMarginPx = with(density) { 14.dp.toPx() }
+                    val barWidthPx = if (favBarSize.width > 0) {
+                        favBarSize.width.toFloat()
+                    } else {
+                        with(density) { 60.dp.toPx() }
+                    }
+                    val barHeightPx = if (favBarSize.height > 0) {
+                        favBarSize.height.toFloat()
+                    } else {
+                        with(density) { 260.dp.toPx() }
+                    }
+                    val containerWidthPx = constraints.maxWidth.toFloat()
+                        .coerceAtLeast(barWidthPx + edgeMarginPx * 2f)
+                    val containerHeightPx = constraints.maxHeight.toFloat()
+                        .coerceAtLeast(barHeightPx + 32f)
+
+                    val leftDockXPx = edgeMarginPx
+                    val rightDockXPx = (containerWidthPx - barWidthPx - edgeMarginPx)
+                        .coerceAtLeast(edgeMarginPx)
+                    val minTopYPx = with(density) { (if (isWideScreen) 76.dp else 132.dp).toPx() }
+
+                    val effectiveOnLeft = if (isDraggingFavBar) {
+                        (dragFavXPx + barWidthPx * 0.5f) < (containerWidthPx * 0.5f)
+                    } else {
+                        uiState.favouritesOnLeft
+                    }
+                    val bottomReservePx = navBarBottomPx + with(density) {
+                        (if (effectiveOnLeft) 78.dp else 20.dp).toPx()
+                    }
+                    val maxTopYPx = (containerHeightPx - barHeightPx - bottomReservePx)
+                        .coerceAtLeast(minTopYPx)
+                    val verticalRangePx = (maxTopYPx - minTopYPx).coerceAtLeast(0f)
+
+                    val targetFavXPx = if (uiState.favouritesOnLeft) leftDockXPx else rightDockXPx
+                    val targetFavYPx = minTopYPx + verticalRangePx * uiState.favouritesVerticalBias.coerceIn(0f, 1f)
+
+                    val animatedFavXPx by animateFloatAsState(
+                        targetValue = if (isDraggingFavBar) dragFavXPx else targetFavXPx,
+                        animationSpec = if (isDraggingFavBar) {
+                            spring(stiffness = Spring.StiffnessHigh)
+                        } else {
+                            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                        },
+                        label = "favBarX"
+                    )
+                    val animatedFavYPx by animateFloatAsState(
+                        targetValue = if (isDraggingFavBar) dragFavYPx else targetFavYPx,
+                        animationSpec = if (isDraggingFavBar) {
+                            spring(stiffness = Spring.StiffnessHigh)
+                        } else {
+                            spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)
+                        },
+                        label = "favBarY"
+                    )
+
+                    val displayFavX = if (isDraggingFavBar) dragFavXPx else animatedFavXPx
+                    val displayFavY = if (isDraggingFavBar) dragFavYPx else animatedFavYPx
+
+                    val latestTargetX by rememberUpdatedState(targetFavXPx)
+                    val latestTargetY by rememberUpdatedState(targetFavYPx)
+                    val latestContainerW by rememberUpdatedState(containerWidthPx)
+                    val latestContainerH by rememberUpdatedState(containerHeightPx)
+                    val latestBarW by rememberUpdatedState(barWidthPx)
+                    val latestBarH by rememberUpdatedState(barHeightPx)
+                    val latestMinTopY by rememberUpdatedState(minTopYPx)
+                    val latestMaxTopY by rememberUpdatedState(maxTopYPx)
+                    val latestNavBottom by rememberUpdatedState(navBarBottomPx)
+
                     Box(
                         modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 14.dp)
+                            .offset {
+                                IntOffset(displayFavX.roundToInt(), displayFavY.roundToInt())
+                            }
+                            .onSizeChanged { favBarSize = it }
+                            .pointerInput(Unit) {
+                                val touchSlop = viewConfiguration.touchSlop
+                                val leftBottomClearPx = 78.dp.toPx()
+                                val rightBottomClearPx = 20.dp.toPx()
+
+                                awaitEachGesture {
+                                    val down = awaitPointerEvent(PointerEventPass.Initial)
+                                        .changes.firstOrNull { it.changedToDown() }
+                                        ?: return@awaitEachGesture
+                                    val pointerId = down.id
+                                    var accDx = 0f
+                                    var accDy = 0f
+                                    var dragging = false
+
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                        if (!change.pressed) {
+                                            if (dragging) {
+                                                change.consume()
+                                            }
+                                            break
+                                        }
+
+                                        val step = change.position - change.previousPosition
+                                        accDx += step.x
+                                        accDy += step.y
+
+                                        if (!dragging && hypot(accDx, accDy) > touchSlop) {
+                                            dragging = true
+                                            dragFavXPx = (latestTargetX + accDx).coerceIn(
+                                                0f,
+                                                (latestContainerW - latestBarW).coerceAtLeast(0f)
+                                            )
+                                            dragFavYPx = (latestTargetY + accDy).coerceIn(
+                                                latestMinTopY,
+                                                latestMaxTopY
+                                            )
+                                            isDraggingFavBar = true
+                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            change.consume()
+                                        } else if (dragging) {
+                                            dragFavXPx = (dragFavXPx + step.x).coerceIn(
+                                                0f,
+                                                (latestContainerW - latestBarW).coerceAtLeast(0f)
+                                            )
+                                            dragFavYPx = (dragFavYPx + step.y).coerceIn(
+                                                latestMinTopY,
+                                                latestMaxTopY
+                                            )
+                                            change.consume()
+                                        }
+                                    }
+
+                                    if (dragging) {
+                                        val finalCenterX = dragFavXPx + latestBarW * 0.5f
+                                        val snapLeft = finalCenterX < (latestContainerW * 0.5f)
+                                        val finalMinY = latestMinTopY
+                                        val finalBottomReserve = latestNavBottom +
+                                            if (snapLeft) leftBottomClearPx else rightBottomClearPx
+                                        val finalMaxY = (latestContainerH - latestBarH - finalBottomReserve)
+                                            .coerceAtLeast(finalMinY)
+                                        val clampedY = dragFavYPx.coerceIn(finalMinY, finalMaxY)
+                                        val spanY = finalMaxY - finalMinY
+                                        val nextBias = if (spanY > 1f) {
+                                            ((clampedY - finalMinY) / spanY).coerceIn(0f, 1f)
+                                        } else {
+                                            0.5f
+                                        }
+                                        viewModel.updateFavouritesBarPlacement(
+                                            onLeft = snapLeft,
+                                            verticalBias = nextBias
+                                        )
+                                        isDraggingFavBar = false
+                                    }
+                                }
+                            }
+                            .testTag("favourites_movable_container")
                     ) {
                         FavouritesVerticalGlassCapsule(
                             favourites = uiState.favourites,
@@ -1565,16 +1856,26 @@ fun BoardScreen(
                     }
                 }
 
-                // 7. BOTTOM-LEFT FLOATING LIQUID GLASS ZOOM LEVEL INDICATOR
-                ZoomLevelGlassIndicator(
+                // 7. BOTTOM-LEFT FLOATING UNIFIED LIQUID GLASS ZOOM + LOCK PILL
+                val zoomLockedNotice = stringResource(R.string.zoom_locked_notice)
+                val zoomUnlockedNotice = stringResource(R.string.zoom_unlocked_notice)
+
+                ZoomAndLockGlassPill(
                     zoomScale = uiState.zoomScale,
+                    zoomLocked = uiState.zoomLocked,
                     onResetZoom = {
                         val centerScreen = if (viewportSize.width > 0 && viewportSize.height > 0) {
                             Offset(viewportSize.width / 2f, viewportSize.height / 2f)
                         } else {
                             Offset(540f, 960f)
                         }
-                        viewModel.resetZoomToDefault(centerScreen)
+                        viewModel.resetZoomToDefault(centerScreen, zoomLockedNotice)
+                    },
+                    onToggleZoomLock = {
+                        viewModel.toggleZoomLock(
+                            lockedNotice = zoomLockedNotice,
+                            unlockedNotice = zoomUnlockedNotice
+                        )
                     },
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -1751,7 +2052,6 @@ private fun TopRightActionsCapsule(
     onUndoClick: () -> Unit,
     onRedoClick: () -> Unit,
     onImportClick: () -> Unit,
-    onTemplateClick: () -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1791,19 +2091,12 @@ private fun TopRightActionsCapsule(
                 testTagName = "action_import_image_button"
             )
             GlassCapsuleIconButton(
-                icon = SlateIconType.TEMPLATE,
-                contentDescription = stringResource(R.string.action_page_template),
-                onClick = onTemplateClick,
-                isActive = activePopover == ActivePopover.TEMPLATE_MENU,
-                buttonSize = 40.dp,
-                iconSize = 23.dp,
-                testTagName = "action_template_button"
-            )
-            GlassCapsuleIconButton(
                 icon = SlateIconType.SETTINGS,
                 contentDescription = stringResource(R.string.action_settings),
                 onClick = onSettingsClick,
-                isActive = activePopover == ActivePopover.BOARD_SETTINGS || activePopover == ActivePopover.SHARE_MENU,
+                isActive = activePopover == ActivePopover.BOARD_SETTINGS ||
+                    activePopover == ActivePopover.SHARE_MENU ||
+                    activePopover == ActivePopover.TEMPLATE_MENU,
                 buttonSize = 40.dp,
                 iconSize = 23.dp,
                 testTagName = "board_settings_button"
@@ -2494,9 +2787,14 @@ private fun extractClipboardImageUri(context: Context): Uri? {
     return null
 }
 
-private fun launchAndroidShareSheet(context: Context, uri: Uri, title: String) {
+private fun launchAndroidShareFileSheet(
+    context: Context,
+    uri: Uri,
+    mimeType: String,
+    title: String
+) {
     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-        type = "image/png"
+        type = mimeType
         putExtra(Intent.EXTRA_STREAM, uri)
         putExtra(Intent.EXTRA_SUBJECT, title)
         clipData = ClipData.newRawUri(title, uri)
@@ -2506,4 +2804,26 @@ private fun launchAndroidShareSheet(context: Context, uri: Uri, title: String) {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     context.startActivity(chooser)
+}
+
+private fun launchAndroidShareTextSheet(
+    context: Context,
+    bodyText: String,
+    title: String
+) {
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        putExtra(Intent.EXTRA_TEXT, bodyText)
+    }
+    val chooser = Intent.createChooser(shareIntent, title).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(chooser)
+}
+
+private tailrec fun Context.findBoardHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findBoardHostActivity()
+    else -> null
 }

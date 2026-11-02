@@ -27,9 +27,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -793,74 +796,121 @@ fun ImportImageGlassPopover(
 }
 
 /**
- * Export PNG Glass Popover:
- * - Toggle between Solid Background and Transparent PNG + Export & Share button
+ * Multi-Format Share & Export Liquid Glass Popover:
+ * 1. Original file format (`.slate` with embedded image assets)
+ * 2. PDF document (ISO A4 pages)
+ * 3. Share link (collaborators with the link can edit the same file in Google Drive)
+ * 4. Share as Image (PNG with solid background)
  */
 @Composable
 fun ShareExportGlassPopover(
-    onExportShare: (solidBackground: Boolean) -> Unit
+    onShareDriveLink: () -> Unit,
+    onExportOriginalSlate: () -> Unit,
+    onExportPdfA4: () -> Unit,
+    onExportImage: () -> Unit
 ) {
     val palette = LocalSlatePalette.current
-    var solidBg by remember { mutableStateOf(true) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Text(
             text = stringResource(R.string.share_title),
             style = MaterialTheme.typography.titleMedium,
             color = palette.textPrimary
         )
 
-        Row(
+        // 1. Share in Original File Format (.slate)
+        ShareFormatOptionCard(
+            icon = SlateIconType.FILE_SLATE,
+            title = stringResource(R.string.share_option_original),
+            subtitle = stringResource(R.string.share_option_original_sub),
+            testTag = "share_original_slate_button",
+            onClick = onExportOriginalSlate
+        )
+
+        // 2. Share as PDF (A4 size pages)
+        ShareFormatOptionCard(
+            icon = SlateIconType.PDF_DOC,
+            title = stringResource(R.string.share_option_pdf_a4),
+            subtitle = stringResource(R.string.share_option_pdf_a4_sub),
+            testTag = "share_pdf_a4_button",
+            onClick = onExportPdfA4
+        )
+
+        // 3. Share Link (User with the link can edit the same file in Google Drive)
+        ShareFormatOptionCard(
+            icon = SlateIconType.LINK,
+            title = stringResource(R.string.share_option_drive_link),
+            subtitle = stringResource(R.string.share_option_drive_link_sub),
+            testTag = "share_drive_link_button",
+            onClick = onShareDriveLink
+        )
+
+        // 4. Share as Image (PNG with solid background only)
+        ShareFormatOptionCard(
+            icon = SlateIconType.IMAGE,
+            title = stringResource(R.string.share_option_image),
+            subtitle = stringResource(R.string.share_option_image_sub),
+            testTag = "share_image_png_button",
+            onClick = onExportImage
+        )
+    }
+}
+
+@Composable
+private fun ShareFormatOptionCard(
+    icon: SlateIconType,
+    title: String,
+    subtitle: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    val shape = RoundedCornerShape(20.dp)
+
+    Row(
+        modifier = Modifier
+            .testTag(testTag)
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (palette.isDark) 0.09f else 0.18f))
+            .border(1.dp, Color.White.copy(alpha = 0.40f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .size(38.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.14f))
-                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .background(palette.glassBubbleActive),
+            contentAlignment = Alignment.Center
         ) {
-            GlassSegmentChip(
-                label = stringResource(R.string.share_bg_solid),
-                selected = solidBg,
-                onClick = { solidBg = true },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("share_mode_solid")
-            )
-            GlassSegmentChip(
-                label = stringResource(R.string.share_bg_transparent),
-                selected = !solidBg,
-                onClick = { solidBg = false },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("share_mode_transparent")
+            SlateVectorIcon(
+                icon = icon,
+                contentDescription = null,
+                size = 20.dp,
+                tint = palette.iconTint
             )
         }
-
-        GlassPillButton(
-            onClick = { onExportShare(solidBg) },
-            active = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("confirm_share_png_button")
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(vertical = 12.dp, horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SlateVectorIcon(
-                    icon = SlateIconType.SHARE,
-                    contentDescription = null,
-                    size = 21.dp,
-                    tint = palette.iconTint
-                )
-                Text(
-                    text = stringResource(R.string.share_export_button),
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                    color = palette.textPrimary
-                )
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = palette.textPrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
         }
     }
 }
@@ -931,6 +981,17 @@ fun FavouritesVerticalGlassCapsule(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Subtle glass grip handle indicating vertical movement & left/right docking
+            Box(
+                modifier = Modifier
+                    .testTag("favourites_drag_handle")
+                    .padding(top = 2.dp, bottom = 2.dp)
+                    .width(20.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(palette.iconTint.copy(alpha = 0.34f))
+            )
+
             favourites.forEachIndexed { index, preset ->
                 val isSelected = index == activeIndex && !isCustomizing
                 var pressed by remember { mutableStateOf(false) }
@@ -984,6 +1045,9 @@ fun FavouritesVerticalGlassCapsule(
                         contentAlignment = Alignment.Center
                     ) {
                         Canvas(modifier = Modifier.size(40.dp)) {
+                            val w = size.width
+                            val h = size.height
+
                             // Active adaptive ring around slot
                             if (isSelected) {
                                 drawCircle(
@@ -999,42 +1063,106 @@ fun FavouritesVerticalGlassCapsule(
                                 )
                             }
 
-                            // Clear glass well
+                            // Frosted glass well
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.14f),
-                                radius = size.minDimension * 0.36f
+                                color = Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.18f),
+                                radius = size.minDimension * 0.39f
                             )
 
-                            // Preview dot scaled by brush size & opacity
-                            val normRadius = when (preset.tool) {
-                                ToolType.HIGHLIGHTER -> (preset.size / 60f).coerceIn(0.35f, 0.82f)
-                                else -> (preset.size / 36f).coerceIn(0.24f, 0.78f)
-                            } * (size.minDimension * 0.36f)
-
-                            val previewColor = Color(preset.colorArgb.toInt())
-                                .copy(alpha = preset.opacity.coerceIn(0.32f, 1f))
-
-                            drawCircle(
-                                color = previewColor,
-                                radius = normRadius
-                            )
-
-                            // Subtle outline if chalk-white swatch on light canvas so it stays legible
-                            if (!palette.isDark && (preset.colorArgb and 0x00FFFFFFL) == 0x00F4F7FCL) {
-                                drawCircle(
-                                    color = palette.iconTint.copy(alpha = 0.30f),
-                                    radius = normRadius,
-                                    style = Stroke(width = 1.dp.toPx())
-                                )
+                            val rawColor = Color(preset.colorArgb.toInt())
+                            val inkAlpha = preset.opacity.coerceIn(0.45f, 1f)
+                            val penColor = rawColor.copy(alpha = inkAlpha)
+                            val lum = 0.299f * rawColor.red + 0.587f * rawColor.green + 0.114f * rawColor.blue
+                            val lowContrast = (palette.isDark && lum < 0.26f) || (!palette.isDark && lum > 0.78f)
+                            val casingStrokeColor = if (lowContrast) {
+                                palette.iconTint.copy(alpha = 0.85f)
+                            } else {
+                                palette.iconTint.copy(alpha = 0.48f)
                             }
+                            val outlinePx = 1.25.dp.toPx()
 
-                            // Tiny chisel slash indicator if Highlighter preset
                             if (preset.tool == ToolType.HIGHLIGHTER) {
+                                // Colored chisel highlighter icon + mini stroke swatch
+                                val bodyPath = Path().apply {
+                                    moveTo(w * 0.58f, h * 0.22f)
+                                    lineTo(w * 0.75f, h * 0.39f)
+                                    lineTo(w * 0.49f, h * 0.65f)
+                                    lineTo(w * 0.32f, h * 0.48f)
+                                    close()
+                                }
+                                val chiselTip = Path().apply {
+                                    moveTo(w * 0.32f, h * 0.48f)
+                                    lineTo(w * 0.49f, h * 0.65f)
+                                    lineTo(w * 0.33f, h * 0.72f)
+                                    lineTo(w * 0.25f, h * 0.63f)
+                                    close()
+                                }
+                                drawPath(path = bodyPath, color = penColor)
+                                drawPath(path = chiselTip, color = rawColor.copy(alpha = 0.95f))
+                                drawPath(
+                                    path = bodyPath,
+                                    color = casingStrokeColor,
+                                    style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                )
+                                drawPath(
+                                    path = chiselTip,
+                                    color = casingStrokeColor,
+                                    style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                )
                                 drawLine(
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    start = Offset(size.width * 0.36f, size.height * 0.64f),
-                                    end = Offset(size.width * 0.64f, size.height * 0.36f),
-                                    strokeWidth = 1.4.dp.toPx(),
+                                    color = Color.White.copy(alpha = 0.55f),
+                                    start = Offset(w * 0.38f, h * 0.46f),
+                                    end = Offset(w * 0.58f, h * 0.26f),
+                                    strokeWidth = 1.1.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                                val swatchWeight = ((preset.size / 56f).coerceIn(0.35f, 1f)) * 3.4.dp.toPx()
+                                drawLine(
+                                    color = penColor,
+                                    start = Offset(w * 0.31f, h * 0.80f),
+                                    end = Offset(w * 0.69f, h * 0.80f),
+                                    strokeWidth = swatchWeight,
+                                    cap = StrokeCap.Round
+                                )
+                            } else {
+                                // Colored stylus pen icon (barrel + tapered nib + ink weight line)
+                                val barrelAndCone = Path().apply {
+                                    moveTo(w * 0.62f, h * 0.22f)
+                                    lineTo(w * 0.75f, h * 0.35f)
+                                    lineTo(w * 0.46f, h * 0.64f)
+                                    lineTo(w * 0.27f, h * 0.70f)
+                                    lineTo(w * 0.33f, h * 0.51f)
+                                    close()
+                                }
+                                drawPath(path = barrelAndCone, color = penColor)
+                                drawPath(
+                                    path = barrelAndCone,
+                                    color = casingStrokeColor,
+                                    style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                )
+                                // Collar ring separating pen barrel from cone
+                                drawLine(
+                                    color = casingStrokeColor,
+                                    start = Offset(w * 0.34f, h * 0.50f),
+                                    end = Offset(w * 0.47f, h * 0.63f),
+                                    strokeWidth = outlinePx,
+                                    cap = StrokeCap.Round
+                                )
+                                // Specular highlight along colored pen barrel
+                                drawLine(
+                                    color = Color.White.copy(alpha = 0.52f),
+                                    start = Offset(w * 0.41f, h * 0.47f),
+                                    end = Offset(w * 0.61f, h * 0.27f),
+                                    strokeWidth = 1.05.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                                // Subtle ink-weight underline reflecting preset pen size
+                                val swatchWeight = ((preset.size / 30f).coerceIn(0.28f, 1f)) * 2.8.dp.toPx()
+                                drawLine(
+                                    color = rawColor.copy(alpha = inkAlpha.coerceAtLeast(0.75f)),
+                                    start = Offset(w * 0.31f, h * 0.80f),
+                                    end = Offset(w * 0.69f, h * 0.80f),
+                                    strokeWidth = swatchWeight,
                                     cap = StrokeCap.Round
                                 )
                             }

@@ -26,7 +26,8 @@ class SyncMetadataStore(context: Context) {
         val thumbDriveFileId: String? = null,
         val lastSyncedLocalVersion: Long = 0L,
         val lastSyncedRemoteModifiedMs: Long = 0L,
-        val dirtyOffline: Boolean = false
+        val dirtyOffline: Boolean = false,
+        val isSharedExternal: Boolean = false
     )
 
     data class PersistedSyncState(
@@ -126,8 +127,10 @@ class SyncMetadataStore(context: Context) {
             val rec = state.records[slateId]
             val extraTrash = buildSet {
                 addAll(state.pendingTrashFileIds)
-                rec?.driveFileId?.let { add(it) }
-                rec?.thumbDriveFileId?.let { add(it) }
+                if (rec != null && !rec.isSharedExternal) {
+                    rec.driveFileId?.let { add(it) }
+                    rec.thumbDriveFileId?.let { add(it) }
+                }
             }
             state.copy(
                 records = state.records - slateId,
@@ -159,7 +162,8 @@ class SyncMetadataStore(context: Context) {
                         thumbDriveFileId = r.optString("thumbDriveFileId", "").ifBlank { null },
                         lastSyncedLocalVersion = r.optLong("lastSyncedLocalVersion", 0L),
                         lastSyncedRemoteModifiedMs = r.optLong("lastSyncedRemoteModifiedMs", 0L),
-                        dirtyOffline = r.optBoolean("dirtyOffline", false)
+                        dirtyOffline = r.optBoolean("dirtyOffline", false),
+                        isSharedExternal = r.optBoolean("isSharedExternal", false)
                     )
                 }
             }
@@ -227,6 +231,7 @@ class SyncMetadataStore(context: Context) {
                         put("lastSyncedLocalVersion", r.lastSyncedLocalVersion)
                         put("lastSyncedRemoteModifiedMs", r.lastSyncedRemoteModifiedMs)
                         put("dirtyOffline", r.dirtyOffline)
+                        put("isSharedExternal", r.isSharedExternal)
                     }
                 )
             }

@@ -1,6 +1,7 @@
 package com.savindu.slate.ui.board
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -10,9 +11,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -25,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -48,7 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.ShapeKind
-import com.savindu.slate.ui.components.GlassPillButton
+import com.savindu.slate.ui.components.GlassCapsule
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.liquidGlass
@@ -369,39 +373,93 @@ fun CanvasShapeInteractiveOverlay(
 }
 
 /**
- * Bottom-Left Floating Liquid Glass Zoom Level Indicator (e.g., "100%").
- * Updates live during pinch-zoom and resets zoom cleanly to 100% when tapped.
+ * Bottom-Left Unified Liquid Glass Zoom & Lock Pill:
+ * - Left segment displays live zoom percentage (e.g., "100%") and resets zoom to 100% on tap (when unlocked).
+ * - Right segment toggles Zoom Lock (when locked, zoom is fixed and scrolling operates via 2 fingers only).
  */
 @Composable
-fun ZoomLevelGlassIndicator(
+fun ZoomAndLockGlassPill(
     zoomScale: Float,
+    zoomLocked: Boolean,
     onResetZoom: () -> Unit,
+    onToggleZoomLock: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSlatePalette.current
     val zoomPercent = (zoomScale * 100f).roundToInt().coerceIn(20, 600)
     val percentLabel = "$zoomPercent%"
-    val a11yDescription = stringResource(R.string.zoom_indicator_desc, percentLabel)
+    val zoomDesc = stringResource(R.string.zoom_indicator_desc, percentLabel)
+    val lockDesc = stringResource(
+        if (zoomLocked) R.string.zoom_lock_disable else R.string.zoom_lock_enable
+    )
+    val zoomModifiedActive = zoomPercent != 100 && !zoomLocked
 
-    GlassPillButton(
-        onClick = onResetZoom,
-        active = zoomPercent != 100,
-        modifier = modifier
-            .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
-            .semantics { contentDescription = a11yDescription }
-            .testTag("zoom_level_indicator")
+    GlassCapsule(
+        cornerRadius = 999.dp,
+        modifier = modifier.testTag("zoom_and_lock_pill")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = percentLabel,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = palette.textPrimary
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 62.dp, minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (zoomModifiedActive) palette.glassBubbleActive else Color.Transparent
+                    )
+                    .clickable(onClick = onResetZoom)
+                    .semantics { contentDescription = zoomDesc }
+                    .testTag("zoom_level_indicator"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = percentLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = if (zoomLocked) palette.textSecondary else palette.textPrimary,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(Color.White.copy(alpha = if (palette.isDark) 0.20f else 0.42f))
             )
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (zoomLocked) palette.glassBubbleActive else Color.Transparent
+                    )
+                    .then(
+                        if (zoomLocked) {
+                            Modifier.border(1.dp, Color.White.copy(alpha = 0.50f), CircleShape)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable(onClick = onToggleZoomLock)
+                    .semantics { contentDescription = lockDesc }
+                    .testTag("zoom_lock_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                SlateVectorIcon(
+                    icon = if (zoomLocked) SlateIconType.LOCK else SlateIconType.UNLOCK,
+                    contentDescription = null,
+                    size = 20.dp,
+                    tint = if (zoomLocked) palette.textPrimary else palette.iconTint
+                )
+            }
         }
     }
 }
+
+

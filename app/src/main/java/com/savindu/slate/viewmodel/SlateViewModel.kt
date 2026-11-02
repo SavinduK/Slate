@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.savindu.slate.data.SlateExportManager
 import com.savindu.slate.data.SlateRepository
 import com.savindu.slate.model.BoardSnapshot
 import com.savindu.slate.model.DefaultFavourites
@@ -33,6 +34,7 @@ import com.savindu.slate.model.TextBoxItem
 import com.savindu.slate.model.TextWorldLayout
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
+import com.savindu.slate.sync.DriveRestClient
 import com.savindu.slate.sync.DriveSyncEngine
 import com.savindu.slate.ui.canvas.CanvasSelectionHelper
 import com.savindu.slate.ui.canvas.StrokeRenderer
@@ -71,6 +73,8 @@ data class HomeUiState(
     val isPullRefreshing: Boolean = false,
     val darkMode: Boolean = false,
     val handDrawEnabled: Boolean = false,
+    val isSamsungDevice: Boolean = SlateViewModel.checkIsSamsungDevice(),
+    val sPenHoldToErase: Boolean = true,
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
     val toastMessage: String? = null
 ) {
@@ -187,10 +191,16 @@ data class BoardUiState(
     val shapeFillAlpha: Float = 0.08f,
     val shapeFontSize: Float = 20f,
 
-    // Customizable Favourites toolbar
+    // Customizable & moveable Favourites toolbar (vertical axis + left/right side)
     val favourites: List<ToolPreset> = DefaultFavourites,
     val activeFavouriteIndex: Int = 0,
     val isCustomizingFavourites: Boolean = false,
+    val favouritesOnLeft: Boolean = false,
+    val favouritesVerticalBias: Float = 0.5f,
+
+    // Samsung S-Pen side button action
+    val isSamsungDevice: Boolean = SlateViewModel.checkIsSamsungDevice(),
+    val sPenHoldToErase: Boolean = true,
 
     // Selection & live state
     val selectionMode: SelectionMode = SelectionMode.FREEFORM,
@@ -212,9 +222,10 @@ data class BoardUiState(
     val lockHorizontalScroll: Boolean = false,
     val lockVerticalScroll: Boolean = false,
 
-    // Viewport pan & zoom
+    // Viewport pan, zoom & zoom/2-finger-scroll lock
     val zoomScale: Float = 1f,
     val panOffset: Offset = Offset.Zero,
+    val zoomLocked: Boolean = false,
 
     // History flags
     val canUndo: Boolean = false,
@@ -294,14 +305,19 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private var toastJob: Job? = null
     private var homeToastJob: Job? = null
 
+    private var pendingPostAuthAction: (() -> Unit)? = null
+
     init {
         viewModelScope.launch {
             val prefs = repository.loadPreferences()
             val isDark = prefs.darkModeOverride ?: false
+            val isSamsung = checkIsSamsungDevice()
             _homeState.update {
                 it.copy(
                     darkMode = isDark,
-                    handDrawEnabled = prefs.handDrawEnabled
+                    handDrawEnabled = prefs.handDrawEnabled,
+                    isSamsungDevice = isSamsung,
+                    sPenHoldToErase = prefs.sPenHoldToErase
                 )
             }
             _boardState.update { state ->
@@ -309,9 +325,14 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     favourites = prefs.favourites,
                     activeFavouriteIndex = prefs.activeFavouriteIndex,
+                    favouritesOnLeft = prefs.favouritesOnLeft,
+                    favouritesVerticalBias = prefs.favouritesVerticalBias,
+                    isSamsungDevice = isSamsung,
+                    sPenHoldToErase = prefs.sPenHoldToErase,
                     fingerDraws = prefs.handDrawEnabled,
                     lockHorizontalScroll = prefs.lockHorizontalScroll,
                     lockVerticalScroll = prefs.lockVerticalScroll,
+                    zoomLocked = prefs.zoomLocked,
                     penColor = defaultInk,
                     textColor = defaultInk,
                     shapeColor = defaultInk
@@ -328,12 +349,13 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Observe Drive Sync events (subtle glass toasts & remote slate list updates)
+        // Observe Drive Sync events (subtle glass toasts & remote slate list/open-board updates)
         viewModelScope.launch {
             syncEngine.syncEvents.collect { event ->
                 when (event) {
                     is DriveSyncEngine.SyncNotice.LocalSlatesUpdated -> {
                         refreshSlates()
+                        reloadOpenBoardIfRemotelyUpdated()
                     }
                     is DriveSyncEngine.SyncNotice.Toast -> {
                         showHomeToast(event.message)
@@ -341,6 +363,31 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun reloadOpenBoardIfRemotelyUpdated() {
+        val currentId = _boardState.value.slateId
+        if (currentId.isBlank() || isDirty || _boardState.value.isActivelyDrawing) return
+        val latest = repository.loadSlate(currentId) ?: return
+        if (latest.version <= openDocVersion && latest.updatedAt <= openDocTitleUpdatedAt) return
+        openDocVersion = latest.version
+        openDocTitleUpdatedAt = latest.titleUpdatedAt
+        openDocFolderId = latest.folderId
+        openDocFolderUpdatedAt = latest.folderUpdatedAt
+        openDocPageTemplate = latest.pageTemplate
+        openDocTemplateUpdatedAt = latest.templateUpdatedAt
+        sessionDeletedItemIds.clear()
+        sessionDeletedItemIds.putAll(latest.deletedItemIds)
+        _boardState.update { prev ->
+            prev.copy(
+                title = latest.title,
+                strokes = latest.strokes,
+                texts = latest.texts,
+                images = latest.images,
+                shapes = latest.shapes,
+                pageTemplate = latest.pageTemplate
+            )
         }
     }
 
@@ -449,7 +496,15 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 onLaunchActivityConsent(outcome.intent)
             }
 
-            else -> Unit
+            is DriveSyncEngine.InteractiveAuthOutcome.CompletedAndSyncing -> {
+                val followUp = pendingPostAuthAction
+                pendingPostAuthAction = null
+                followUp?.invoke()
+            }
+
+            else -> {
+                pendingPostAuthAction = null
+            }
         }
     }
 
@@ -536,6 +591,16 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         persistPrefs()
     }
 
+    fun toggleZoomLock(lockedNotice: String? = null, unlockedNotice: String? = null) {
+        val nextLocked = !_boardState.value.zoomLocked
+        _boardState.update { it.copy(zoomLocked = nextLocked) }
+        persistPrefs()
+        val msg = if (nextLocked) lockedNotice else unlockedNotice
+        if (!msg.isNullOrBlank()) {
+            showToast(msg)
+        }
+    }
+
     fun setPageTemplate(template: PageTemplate) {
         val now = System.currentTimeMillis()
         openDocPageTemplate = template
@@ -550,6 +615,24 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         scheduleDebouncedSave()
     }
 
+    fun toggleSPenHoldToErase() {
+        val next = !_homeState.value.sPenHoldToErase
+        _homeState.update { it.copy(sPenHoldToErase = next) }
+        _boardState.update { it.copy(sPenHoldToErase = next) }
+        persistPrefs()
+    }
+
+    fun updateFavouritesBarPlacement(onLeft: Boolean, verticalBias: Float) {
+        val clampedBias = verticalBias.coerceIn(0f, 1f)
+        _boardState.update {
+            it.copy(
+                favouritesOnLeft = onLeft,
+                favouritesVerticalBias = clampedBias
+            )
+        }
+        persistPrefs()
+    }
+
     private fun persistPrefs() {
         val b = _boardState.value
         val h = _homeState.value
@@ -561,7 +644,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     activeFavouriteIndex = b.activeFavouriteIndex,
                     handDrawEnabled = h.handDrawEnabled,
                     lockHorizontalScroll = b.lockHorizontalScroll,
-                    lockVerticalScroll = b.lockVerticalScroll
+                    lockVerticalScroll = b.lockVerticalScroll,
+                    zoomLocked = b.zoomLocked,
+                    favouritesOnLeft = b.favouritesOnLeft,
+                    favouritesVerticalBias = b.favouritesVerticalBias,
+                    sPenHoldToErase = h.sPenHoldToErase
                 )
             )
         }
@@ -1168,6 +1255,14 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val MAX_FAVOURITES = 8
+
+        fun checkIsSamsungDevice(
+            manufacturer: String? = Build.MANUFACTURER,
+            brand: String? = Build.BRAND
+        ): Boolean {
+            return manufacturer?.equals("samsung", ignoreCase = true) == true ||
+                brand?.equals("samsung", ignoreCase = true) == true
+        }
     }
 
     fun toggleCustomizeFavourites() {
@@ -1466,7 +1561,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateViewport(scale: Float, offset: Offset) {
         _boardState.update { current ->
-            val clampedScale = scale.coerceIn(0.20f, 6.0f)
+            val clampedScale = if (current.zoomLocked) {
+                current.zoomScale
+            } else {
+                scale.coerceIn(0.20f, 6.0f)
+            }
             val isPurePan = abs(clampedScale - current.zoomScale) < 0.0005f
             val nextX = if (current.lockHorizontalScroll && isPurePan) current.panOffset.x else offset.x
             val nextY = if (current.lockVerticalScroll && isPurePan) current.panOffset.y else offset.y
@@ -1479,9 +1578,15 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Resets viewport zoom cleanly to 100% (1.0f) while keeping the world coordinate at
-     * [viewportCenterScreen] anchored in place.
+     * [viewportCenterScreen] anchored in place. Does nothing when [BoardUiState.zoomLocked] is active.
      */
-    fun resetZoomToDefault(viewportCenterScreen: Offset) {
+    fun resetZoomToDefault(viewportCenterScreen: Offset, lockedNotice: String? = null) {
+        if (_boardState.value.zoomLocked) {
+            if (!lockedNotice.isNullOrBlank()) {
+                showToast(lockedNotice)
+            }
+            return
+        }
         _boardState.update { current ->
             val s = current.zoomScale.coerceAtLeast(0.05f)
             val worldAtCenter = Offset(
@@ -1499,11 +1604,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun commitStroke(points: List<StrokePoint>) {
+    fun commitStroke(points: List<StrokePoint>, forceEraser: Boolean = false) {
         if (points.isEmpty()) return
         val s = _boardState.value
         val now = System.currentTimeMillis()
-        val stroke = when (s.activeTool) {
+        val effectiveTool = if (forceEraser) ToolType.ERASER else s.activeTool
+        val stroke = when (effectiveTool) {
             ToolType.PEN -> StrokeItem(
                 id = UUID.randomUUID().toString(),
                 tool = ToolType.PEN,
@@ -2568,7 +2674,27 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         scheduleDebouncedSave()
     }
 
-    // --- Export & Share ---
+    // --- Export, Multi-Format Share & Shared Drive Link Collaboration ---
+
+    private fun buildCurrentBoardDocumentSnapshot(): SlateDocument {
+        val s = _boardState.value
+        return SlateDocument(
+            id = s.slateId,
+            title = s.title,
+            updatedAt = System.currentTimeMillis(),
+            strokes = s.strokes,
+            texts = s.texts.filter { it.text.isNotBlank() },
+            images = s.images,
+            shapes = s.shapes,
+            version = openDocVersion,
+            titleUpdatedAt = openDocTitleUpdatedAt,
+            deletedItemIds = HashMap(sessionDeletedItemIds),
+            folderId = openDocFolderId,
+            folderUpdatedAt = openDocFolderUpdatedAt,
+            pageTemplate = s.pageTemplate,
+            templateUpdatedAt = openDocTemplateUpdatedAt
+        )
+    }
 
     fun exportBoardForShare(
         solidBackground: Boolean,
@@ -2580,17 +2706,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         _boardState.update { it.copy(isExporting = true, activePopover = ActivePopover.NONE) }
         viewModelScope.launch {
             saveCurrentBoardInternal(showBadge = false)
-            val doc = SlateDocument(
-                id = s.slateId,
-                title = s.title,
-                updatedAt = System.currentTimeMillis(),
-                strokes = s.strokes,
-                texts = s.texts.filter { it.text.isNotBlank() },
-                images = s.images,
-                shapes = s.shapes,
-                pageTemplate = s.pageTemplate,
-                templateUpdatedAt = openDocTemplateUpdatedAt
-            )
+            val doc = buildCurrentBoardDocumentSnapshot()
             val uri = repository.exportBoardToShareUri(
                 document = doc,
                 solidBackground = solidBackground,
@@ -2601,6 +2717,284 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             if (uri != null) {
                 onReady(uri)
             }
+        }
+    }
+
+    /**
+     * Share Option 1: Exports the current slate in its original `.slate` format
+     * (including any embedded `img_h_*.webp` assets) and delivers a shareable [Uri].
+     */
+    fun exportBoardOriginalSlate(onReady: (Uri) -> Unit) {
+        val s = _boardState.value
+        if (s.isExporting || s.slateId.isBlank()) return
+        _boardState.update { it.copy(isExporting = true, activePopover = ActivePopover.NONE) }
+        viewModelScope.launch {
+            saveCurrentBoardInternal(showBadge = false)
+            val doc = repository.loadSlate(s.slateId) ?: buildCurrentBoardDocumentSnapshot()
+            val uri = repository.exportOriginalSlateToShareUri(doc)
+            _boardState.update { it.copy(isExporting = false) }
+            if (uri != null) {
+                onReady(uri)
+            }
+        }
+    }
+
+    /**
+     * Share Option 2: Exports the current slate as a multi-page ISO A4 PDF (`595 x 842` pt)
+     * and delivers a shareable [Uri].
+     */
+    fun exportBoardPdfA4(
+        solidBgColorArgb: Int,
+        onReady: (Uri) -> Unit
+    ) {
+        val s = _boardState.value
+        if (s.isExporting || s.slateId.isBlank()) return
+        _boardState.update { it.copy(isExporting = true, activePopover = ActivePopover.NONE) }
+        viewModelScope.launch {
+            saveCurrentBoardInternal(showBadge = false)
+            val doc = buildCurrentBoardDocumentSnapshot()
+            val uri = repository.exportPdfA4ToShareUri(
+                document = doc,
+                isDarkCanvas = _homeState.value.darkMode,
+                solidBackgroundArgb = solidBgColorArgb
+            )
+            _boardState.update { it.copy(isExporting = false) }
+            if (uri != null) {
+                onReady(uri)
+            }
+        }
+    }
+
+    /**
+     * Share Option 3: Uploads/updates the current slate on Google Drive, sets `anyone` -> `writer`
+     * permission so anyone with the link can co-edit the same file in Drive, and delivers the share URL.
+     * If not yet signed in to Google Drive, initiates Drive OAuth sign-in and resumes automatically.
+     */
+    fun shareEditableDriveLink(
+        activity: Activity?,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit,
+        preparingNotice: String,
+        signInNeededNotice: String,
+        onReady: (shareUrl: String, slateTitle: String) -> Unit
+    ) {
+        val s = _boardState.value
+        if (s.isExporting || s.slateId.isBlank()) return
+        val slateId = s.slateId
+        val titleSnapshot = s.title
+
+        _boardState.update { it.copy(activePopover = ActivePopover.NONE) }
+
+        val drive = _homeState.value.driveSync
+        if (!drive.isSignedIn) {
+            if (activity != null) {
+                showToast(signInNeededNotice)
+                pendingPostAuthAction = {
+                    executeEditableDriveLinkShare(
+                        slateId = slateId,
+                        slateTitle = titleSnapshot,
+                        activity = activity,
+                        onLaunchConsent = onLaunchConsent,
+                        onLaunchActivityConsent = onLaunchActivityConsent,
+                        preparingNotice = preparingNotice,
+                        onReady = onReady
+                    )
+                }
+                startDriveSignIn(activity, onLaunchConsent, onLaunchActivityConsent)
+            } else {
+                showToast(signInNeededNotice)
+            }
+            return
+        }
+
+        executeEditableDriveLinkShare(
+            slateId = slateId,
+            slateTitle = titleSnapshot,
+            activity = activity,
+            onLaunchConsent = onLaunchConsent,
+            onLaunchActivityConsent = onLaunchActivityConsent,
+            preparingNotice = preparingNotice,
+            onReady = onReady
+        )
+    }
+
+    private fun executeEditableDriveLinkShare(
+        slateId: String,
+        slateTitle: String,
+        activity: Activity?,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit,
+        preparingNotice: String,
+        onReady: (shareUrl: String, slateTitle: String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _boardState.update { it.copy(isExporting = true) }
+            showToast(preparingNotice)
+            saveCurrentBoardInternal(showBadge = false)
+
+            val result = syncEngine.createEditableShareLink(slateId)
+            _boardState.update { it.copy(isExporting = false) }
+
+            result.fold(
+                onSuccess = { url ->
+                    onReady(url, slateTitle)
+                },
+                onFailure = { err ->
+                    if (err is DriveRestClient.DriveException.AuthExpired && activity != null) {
+                        val pendingPi = syncEngine.authManager.pendingResolutionIntent
+                        val pendingAct = syncEngine.authManager.pendingFallbackActivityIntent
+                        pendingPostAuthAction = {
+                            executeEditableDriveLinkShare(
+                                slateId = slateId,
+                                slateTitle = slateTitle,
+                                activity = activity,
+                                onLaunchConsent = onLaunchConsent,
+                                onLaunchActivityConsent = onLaunchActivityConsent,
+                                preparingNotice = preparingNotice,
+                                onReady = onReady
+                            )
+                        }
+                        when {
+                            pendingPi != null -> onLaunchConsent(pendingPi)
+                            pendingAct != null -> onLaunchActivityConsent(pendingAct)
+                            else -> startDriveSignIn(activity, onLaunchConsent, onLaunchActivityConsent)
+                        }
+                    } else {
+                        showToast(err.localizedMessage ?: "Unable to create Drive share link")
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Imports a `.slate` file opened via Android `ACTION_VIEW` / `ACTION_SEND` and navigates to it.
+     */
+    fun importExternalSlateUri(
+        uri: Uri,
+        importedNoticeTemplate: String,
+        onImported: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val isDark = _homeState.value.darkMode
+            val doc = repository.importSlateFromUri(uri, isDark) ?: return@launch
+            syncEngine.onLocalSlateSaved(doc.id)
+            refreshSlates()
+            val notice = String.format(importedNoticeTemplate, doc.title)
+            showHomeToast(notice)
+            showToast(notice)
+            // Force reload if currently viewing same slateId
+            if (_boardState.value.slateId == doc.id) {
+                _boardState.update { it.copy(slateId = "") }
+            }
+            onImported(doc.id)
+        }
+    }
+
+    /**
+     * Opens a shared Google Drive file link (`https://drive.google.com/file/d/<id>/...` or raw file ID),
+     * binds it so local edits sync back to the **same Drive file**, and navigates to the board.
+     */
+    fun openSharedDriveLink(
+        rawLinkOrId: String,
+        activity: Activity?,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit,
+        invalidLinkMessage: String,
+        openingMessage: String,
+        signInNeededMessage: String,
+        openedNoticeTemplate: String,
+        onOpened: (String) -> Unit
+    ) {
+        val fileId = SlateExportManager.extractDriveFileId(rawLinkOrId)
+        if (fileId == null) {
+            showHomeToast(invalidLinkMessage)
+            showToast(invalidLinkMessage)
+            return
+        }
+
+        val drive = _homeState.value.driveSync
+        if (!drive.isSignedIn) {
+            if (activity != null) {
+                showHomeToast(signInNeededMessage)
+                pendingPostAuthAction = {
+                    executeOpenSharedDriveFile(
+                        fileId = fileId,
+                        activity = activity,
+                        onLaunchConsent = onLaunchConsent,
+                        onLaunchActivityConsent = onLaunchActivityConsent,
+                        openingMessage = openingMessage,
+                        openedNoticeTemplate = openedNoticeTemplate,
+                        onOpened = onOpened
+                    )
+                }
+                startDriveSignIn(activity, onLaunchConsent, onLaunchActivityConsent)
+            } else {
+                showHomeToast(signInNeededMessage)
+            }
+            return
+        }
+
+        executeOpenSharedDriveFile(
+            fileId = fileId,
+            activity = activity,
+            onLaunchConsent = onLaunchConsent,
+            onLaunchActivityConsent = onLaunchActivityConsent,
+            openingMessage = openingMessage,
+            openedNoticeTemplate = openedNoticeTemplate,
+            onOpened = onOpened
+        )
+    }
+
+    private fun executeOpenSharedDriveFile(
+        fileId: String,
+        activity: Activity?,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit,
+        openingMessage: String,
+        openedNoticeTemplate: String,
+        onOpened: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            showHomeToast(openingMessage)
+            val result = syncEngine.openSharedDriveFileById(fileId)
+            result.fold(
+                onSuccess = { doc ->
+                    refreshSlates()
+                    val msg = String.format(openedNoticeTemplate, doc.title)
+                    showHomeToast(msg)
+                    if (_boardState.value.slateId == doc.id) {
+                        _boardState.update { it.copy(slateId = "") }
+                    }
+                    onOpened(doc.id)
+                },
+                onFailure = { err ->
+                    if (err is DriveRestClient.DriveException.AuthExpired && activity != null) {
+                        val pendingPi = syncEngine.authManager.pendingResolutionIntent
+                        val pendingAct = syncEngine.authManager.pendingFallbackActivityIntent
+                        pendingPostAuthAction = {
+                            executeOpenSharedDriveFile(
+                                fileId = fileId,
+                                activity = activity,
+                                onLaunchConsent = onLaunchConsent,
+                                onLaunchActivityConsent = onLaunchActivityConsent,
+                                openingMessage = openingMessage,
+                                openedNoticeTemplate = openedNoticeTemplate,
+                                onOpened = onOpened
+                            )
+                        }
+                        when {
+                            pendingPi != null -> onLaunchConsent(pendingPi)
+                            pendingAct != null -> onLaunchActivityConsent(pendingAct)
+                            else -> startDriveSignIn(activity, onLaunchConsent, onLaunchActivityConsent)
+                        }
+                    } else {
+                        val msg = err.localizedMessage ?: "Unable to open shared Drive file"
+                        showHomeToast(msg)
+                        showToast(msg)
+                    }
+                }
+            )
         }
     }
 }

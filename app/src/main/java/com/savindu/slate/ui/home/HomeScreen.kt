@@ -141,9 +141,11 @@ fun HomeScreen(
     onMoveSlateToFolder: (String, String?) -> Unit,
     onToggleDarkMode: () -> Unit,
     onToggleHandDraw: () -> Unit,
+    onToggleSPenHoldToErase: () -> Unit = {},
     onSignInDrive: () -> Unit,
     onSyncNow: () -> Unit,
-    onSignOutDrive: () -> Unit
+    onSignOutDrive: () -> Unit,
+    onOpenSharedDriveLink: (String) -> Unit = {}
 ) {
     val palette = LocalSlatePalette.current
     val density = LocalDensity.current
@@ -158,6 +160,7 @@ fun HomeScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var createFolderParentId by remember { mutableStateOf<String?>(null) }
     var showManageFoldersDialog by remember { mutableStateOf(false) }
+    var showOpenSharedLinkDialog by remember { mutableStateOf(false) }
     var contextMenuFolder by remember { mutableStateOf<SlateFolder?>(null) }
     var renameDialogFolder by remember { mutableStateOf<SlateFolder?>(null) }
     var moveDialogFolder by remember { mutableStateOf<SlateFolder?>(null) }
@@ -169,6 +172,7 @@ fun HomeScreen(
         moveDialogSlate != null ||
         showCreateFolderDialog ||
         showManageFoldersDialog ||
+        showOpenSharedLinkDialog ||
         contextMenuFolder != null ||
         renameDialogFolder != null ||
         moveDialogFolder != null
@@ -180,6 +184,7 @@ fun HomeScreen(
             renameDialogSlate != null -> renameDialogSlate = null
             renameDialogFolder != null -> renameDialogFolder = null
             showCreateFolderDialog -> showCreateFolderDialog = false
+            showOpenSharedLinkDialog -> showOpenSharedLinkDialog = false
             contextMenuSlate != null -> contextMenuSlate = null
             contextMenuFolder != null -> contextMenuFolder = null
             showManageFoldersDialog -> showManageFoldersDialog = false
@@ -643,6 +648,13 @@ fun HomeScreen(
                             }
                         )
 
+                        if (uiState.isSamsungDevice) {
+                            SPenHoldEraseSettingsPill(
+                                enabled = uiState.sPenHoldToErase,
+                                onClick = onToggleSPenHoldToErase
+                            )
+                        }
+
                         GlassContextActionPill(
                             icon = if (uiState.darkMode) SlateIconType.SUN else SlateIconType.MOON,
                             label = if (uiState.darkMode) {
@@ -767,6 +779,25 @@ fun HomeScreen(
                 },
                 onManageFoldersClick = {
                     showManageFoldersDialog = true
+                },
+                onOpenSharedLinkClick = {
+                    showOpenSharedLinkDialog = true
+                }
+            )
+
+            FolderNameGlassDialog(
+                visible = showOpenSharedLinkDialog,
+                title = stringResource(R.string.open_shared_link_title),
+                initialName = "",
+                confirmLabel = stringResource(R.string.open_action),
+                headerIcon = SlateIconType.LINK,
+                placeholderLabel = stringResource(R.string.open_shared_link_placeholder),
+                inputTestTag = "open_shared_link_input",
+                confirmTestTag = "open_shared_link_confirm_button",
+                onDismiss = { showOpenSharedLinkDialog = false },
+                onConfirm = { linkText ->
+                    showOpenSharedLinkDialog = false
+                    onOpenSharedDriveLink(linkText)
                 }
             )
 
@@ -1018,6 +1049,81 @@ fun HomeScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SPenHoldEraseSettingsPill(
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    val pillShape = RoundedCornerShape(22.dp)
+
+    Row(
+        modifier = Modifier
+            .testTag("settings_spen_hold_erase_toggle")
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clip(pillShape)
+            .background(
+                if (enabled) {
+                    palette.glassBubbleActive
+                } else {
+                    Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.16f)
+                }
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.45f), pillShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SlateVectorIcon(
+            icon = SlateIconType.SPEN_BUTTON,
+            contentDescription = null,
+            size = 22.dp,
+            tint = palette.textPrimary
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.spen_button_title),
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = palette.textPrimary
+            )
+            Text(
+                text = stringResource(R.string.spen_hold_to_erase_sub),
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(
+                    if (enabled) {
+                        palette.accentGlow.copy(alpha = if (palette.isDark) 0.34f else 0.24f)
+                    } else {
+                        Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.22f)
+                    }
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.42f), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(
+                    if (enabled) R.string.spen_status_on else R.string.spen_status_off
+                ),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.textPrimary
+            )
         }
     }
 }
