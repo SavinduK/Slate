@@ -105,6 +105,7 @@ import com.savindu.slate.data.SlateRepository
 import com.savindu.slate.model.SlateFolder
 import com.savindu.slate.model.SlateSummary
 import com.savindu.slate.model.SyncStatus
+import com.savindu.slate.model.initialRenameDraftForTitle
 import com.savindu.slate.ui.components.DriveSettingsGlassSection
 import com.savindu.slate.ui.components.GlassCapsule
 import com.savindu.slate.ui.components.GlassCircleButton
@@ -949,8 +950,11 @@ fun HomeScreen(
             ) {
                 val targetSlate = renameDialogSlate
                 if (targetSlate != null) {
-                    var draftName by remember(targetSlate.id) { mutableStateOf(targetSlate.title) }
+                    var draftName by remember(targetSlate.id) {
+                        mutableStateOf(initialRenameDraftForTitle(targetSlate.title))
+                    }
                     val focusRequester = remember { FocusRequester() }
+                    val renamePlaceholder = stringResource(R.string.rename_slate_placeholder)
 
                     LaunchedEffect(targetSlate.id) {
                         focusRequester.requestFocus()
@@ -1007,6 +1011,20 @@ fun HomeScreen(
                                             renameDialogSlate = null
                                         }
                                     ),
+                                    decorationBox = { innerTextField ->
+                                        Box(contentAlignment = Alignment.CenterStart) {
+                                            if (draftName.isEmpty()) {
+                                                Text(
+                                                    text = renamePlaceholder,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    color = palette.textSecondary.copy(alpha = 0.58f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(focusRequester)

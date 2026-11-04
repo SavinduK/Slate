@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import com.savindu.slate.model.PenType
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.ShapeKind
@@ -30,10 +31,16 @@ import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.ToolType
 import com.savindu.slate.ui.board.PageTemplateRenderer
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 object StrokeRenderer {
 
@@ -88,8 +95,80 @@ object StrokeRenderer {
     }
 
     /**
-     * Draws a single StrokeItem on a Compose DrawScope (used for active live stroke or fallback).
-     * Supports stylus pressure modulation when points have varied pressure.
+     * Deterministic spatial hash in [0f, 1f] anchored to canvas world coordinates so Pencil
+     * graphite grain feels like real paper tooth and never flickers across frames or exports.
+     */
+    private fun graphiteHash01(ix: Int, iy: Int, salt: Int): Float {
+        var h = ix * 374761393 + iy * 668265263 + salt * 1442695041
+        h = (h xor (h ushr 13)) * 1274126177
+        h = h xor (h ushr 16)
+        return ((h and 0x7FFFFFFF).toFloat() / 2147483647f)
+    }
+
+    private fun smoothStep01(t: Float): Float {
+        val c = t.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+
+    private fun computeBrushTaperEnvelope(segIndex: Int, totalSegments: Int): Float {
+        if (totalSegments <= 1) return 0.72f
+        val window = min(6, max(2, totalSegments / 3))
+        val distFromStart = segIndex.toFloat() / window.toFloat()
+        val distFromEnd = (totalSegments - 1 - segIndex).toFloat() / window.toFloat()
+        val edge = min(distFromStart, distFromEnd)
+        return if (edge >= 1f) 1f else (0.18f + 0.82f * smoothStep01(edge))
+    }
+
+    private fun computeFountainSegmentWidth(
+        baseSize: Float,
+        curr: StrokePoint,
+        next: StrokePoint,
+        segIndex: Int,
+        totalSegments: Int
+    ): Float {
+        val dx = next.x - curr.x
+        val dy = next.y - curr.y
+        val dist = hypot(dx, dy)
+        val rawSpeed = if (curr.speed > 0.005f || next.speed > 0.005f) {
+            (curr.speed + next.speed) * 0.5f
+        } else {
+            (dist / 15f).coerceIn(0f, 2.6f)
+        }
+        // Faster strokes produce sleeker ink lines; firmer pressure spreads the split nib
+        val speedFactor = (1.14f / (1f + rawSpeed * 0.65f)).coerceIn(0.42f, 1.14f)
+        val p = ((curr.pressure + next.pressure) * 0.5f).coerceIn(0.08f, 1.45f)
+        val pressureFactor = 0.54f + p * 0.74f
+        val angle = if (dist > 0.05f) atan2(dy, dx) else 0.78f
+        val nibAngleFactor = 0.86f + 0.20f * abs(sin(angle - 0.72f))
+        val tipTaper = if (totalSegments >= 4 && (segIndex == 0 || segIndex == totalSegments - 1)) {
+            0.70f
+        } else {
+            1f
+        }
+        return max(0.85f, baseSize * pressureFactor * speedFactor * nibAngleFactor * tipTaper)
+    }
+
+    private fun computeBrushSegmentWidth(
+        baseSize: Float,
+        curr: StrokePoint,
+        next: StrokePoint,
+        segIndex: Int,
+        totalSegments: Int,
+        hasPressureVariance: Boolean
+    ): Float {
+        val taper = computeBrushTaperEnvelope(segIndex, totalSegments)
+        val p = ((curr.pressure + next.pressure) * 0.5f).coerceIn(0.05f, 1.45f)
+        val pressureFactor = if (hasPressureVariance) {
+            0.22f + p.pow(1.22f) * 1.52f
+        } else {
+            1.18f
+        }
+        return max(0.9f, baseSize * pressureFactor * taper)
+    }
+
+    /**
+     * Draws a single StrokeItem on a Compose DrawScope (used for active live stroke & moving selections).
+     * Implements all 5 PenTypes (Pen, Fountain Pen, Brush, Pencil, Marker) plus Highlighter & Eraser.
      */
     fun DrawScope.drawComposeStroke(stroke: StrokeItem, isDarkCanvas: Boolean) {
         if (stroke.points.isEmpty()) return
@@ -109,8 +188,6 @@ object StrokeRenderer {
                 )
             }
             ToolType.HIGHLIGHTER -> {
-                // Chisel / flat tip with multiply-style blending (or screen/plus on dark canvas if dark color,
-                // using Multiply on light canvas and Screen/SrcOver hybrid so highlighter always glows naturally)
                 val baseColor = Color(stroke.colorArgb.toInt()).copy(alpha = stroke.opacity.coerceIn(0.05f, 1f))
                 val path = buildComposePath(stroke.points)
                 drawPath(
@@ -118,7 +195,7 @@ object StrokeRenderer {
                     color = baseColor,
                     style = Stroke(
                         width = stroke.size,
-                        cap = StrokeCap.Butt, // Flat / chisel tip
+                        cap = StrokeCap.Butt,
                         join = StrokeJoin.Bevel,
                         miter = 2f
                     ),
@@ -126,56 +203,321 @@ object StrokeRenderer {
                 )
             }
             else -> {
-                val baseColor = Color(stroke.colorArgb.toInt()).copy(alpha = stroke.opacity.coerceIn(0.05f, 1f))
-                val hasPressureVariance = stroke.points.size > 3 &&
-                    (stroke.points.maxOf { it.pressure } - stroke.points.minOf { it.pressure }) > 0.08f
+                val rawColor = Color(stroke.colorArgb.toInt())
+                val clampedOpacity = stroke.opacity.coerceIn(0.05f, 1f)
 
-                if (!hasPressureVariance) {
-                    val path = buildComposePath(stroke.points)
-                    drawPath(
-                        path = path,
-                        color = baseColor,
-                        style = Stroke(
-                            width = stroke.size,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        )
-                    )
-                } else {
-                    // Render smooth pressure-sensitive segments
-                    var prevMid = Offset(stroke.points[0].x, stroke.points[0].y)
-                    for (i in 1 until stroke.points.size) {
-                        val curr = stroke.points[i - 1]
-                        val next = stroke.points[i]
-                        val mid = if (i < stroke.points.size - 1) {
-                            Offset((curr.x + next.x) * 0.5f, (curr.y + next.y) * 0.5f)
-                        } else {
-                            Offset(next.x, next.y)
-                        }
-                        val segPath = Path().apply {
-                            moveTo(prevMid.x, prevMid.y)
-                            quadraticTo(curr.x, curr.y, mid.x, mid.y)
-                        }
-                        val pFactor = (0.45f + curr.pressure.coerceIn(0.1f, 1.5f) * 0.85f)
+                when (stroke.penType) {
+                    PenType.PEN -> {
+                        // Even line that stays strictly consistent whatever pressure or speed is used
+                        val baseColor = rawColor.copy(alpha = clampedOpacity)
+                        val path = buildComposePath(stroke.points)
                         drawPath(
-                            path = segPath,
+                            path = path,
                             color = baseColor,
                             style = Stroke(
-                                width = max(1f, stroke.size * pFactor),
+                                width = max(1f, stroke.size),
                                 cap = StrokeCap.Round,
                                 join = StrokeJoin.Round
                             )
                         )
-                        prevMid = mid
+                    }
+
+                    PenType.FOUNTAIN_PEN -> {
+                        val inkColor = rawColor.copy(alpha = clampedOpacity)
+                        if (stroke.points.size == 1) {
+                            val p0 = stroke.points[0]
+                            val r = max(0.8f, stroke.size * (0.35f + p0.pressure.coerceIn(0.1f, 1.4f) * 0.25f))
+                            drawCircle(color = inkColor, radius = r, center = Offset(p0.x, p0.y))
+                        } else {
+                            val segCount = stroke.points.size - 1
+                            var prevMid = Offset(stroke.points[0].x, stroke.points[0].y)
+                            var smoothedW = computeFountainSegmentWidth(
+                                stroke.size,
+                                stroke.points[0],
+                                stroke.points[1],
+                                0,
+                                segCount
+                            )
+                            for (i in 1 until stroke.points.size) {
+                                val curr = stroke.points[i - 1]
+                                val next = stroke.points[i]
+                                val mid = if (i < stroke.points.size - 1) {
+                                    Offset((curr.x + next.x) * 0.5f, (curr.y + next.y) * 0.5f)
+                                } else {
+                                    Offset(next.x, next.y)
+                                }
+                                val targetW = computeFountainSegmentWidth(
+                                    stroke.size,
+                                    curr,
+                                    next,
+                                    i - 1,
+                                    segCount
+                                )
+                                smoothedW = smoothedW * 0.42f + targetW * 0.58f
+                                val segPath = Path().apply {
+                                    moveTo(prevMid.x, prevMid.y)
+                                    quadraticTo(curr.x, curr.y, mid.x, mid.y)
+                                }
+                                drawPath(
+                                    path = segPath,
+                                    color = inkColor,
+                                    style = Stroke(
+                                        width = smoothedW,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round
+                                    )
+                                )
+                                prevMid = mid
+                            }
+                        }
+                    }
+
+                    PenType.BRUSH -> {
+                        val hasPressureVariance = stroke.points.size > 2 &&
+                            (stroke.points.maxOf { it.pressure } - stroke.points.minOf { it.pressure }) > 0.05f
+                        if (stroke.points.size == 1) {
+                            val p0 = stroke.points[0]
+                            val r = max(1f, stroke.size * (0.28f + p0.pressure.coerceIn(0.1f, 1.4f) * 0.55f))
+                            drawCircle(
+                                color = rawColor.copy(alpha = clampedOpacity * 0.24f),
+                                radius = r * 1.22f,
+                                center = Offset(p0.x, p0.y)
+                            )
+                            drawCircle(
+                                color = rawColor.copy(alpha = clampedOpacity * 0.94f),
+                                radius = r,
+                                center = Offset(p0.x, p0.y)
+                            )
+                        } else {
+                            val segCount = stroke.points.size - 1
+                            var prevMid = Offset(stroke.points[0].x, stroke.points[0].y)
+                            var smoothedW = computeBrushSegmentWidth(
+                                stroke.size,
+                                stroke.points[0],
+                                stroke.points[1],
+                                0,
+                                segCount,
+                                hasPressureVariance
+                            )
+                            val softHaloColor = rawColor.copy(alpha = (clampedOpacity * 0.20f).coerceIn(0.02f, 0.45f))
+                            val coreBrushColor = rawColor.copy(alpha = (clampedOpacity * 0.94f).coerceIn(0.05f, 1f))
+
+                            for (i in 1 until stroke.points.size) {
+                                val curr = stroke.points[i - 1]
+                                val next = stroke.points[i]
+                                val mid = if (i < stroke.points.size - 1) {
+                                    Offset((curr.x + next.x) * 0.5f, (curr.y + next.y) * 0.5f)
+                                } else {
+                                    Offset(next.x, next.y)
+                                }
+                                val targetW = computeBrushSegmentWidth(
+                                    stroke.size,
+                                    curr,
+                                    next,
+                                    i - 1,
+                                    segCount,
+                                    hasPressureVariance
+                                )
+                                smoothedW = smoothedW * 0.38f + targetW * 0.62f
+                                val segPath = Path().apply {
+                                    moveTo(prevMid.x, prevMid.y)
+                                    quadraticTo(curr.x, curr.y, mid.x, mid.y)
+                                }
+                                // Soft feathered bristle edge + rich tapered core
+                                drawPath(
+                                    path = segPath,
+                                    color = softHaloColor,
+                                    style = Stroke(
+                                        width = smoothedW * 1.24f,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round
+                                    )
+                                )
+                                drawPath(
+                                    path = segPath,
+                                    color = coreBrushColor,
+                                    style = Stroke(
+                                        width = smoothedW,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round
+                                    )
+                                )
+                                prevMid = mid
+                            }
+                        }
+                    }
+
+                    PenType.PENCIL -> {
+                        drawComposePencilStroke(stroke, rawColor, clampedOpacity)
+                    }
+
+                    PenType.MARKER -> {
+                        drawComposeMarkerStroke(stroke, rawColor, clampedOpacity)
                     }
                 }
             }
         }
     }
 
+    private fun DrawScope.drawComposePencilStroke(
+        stroke: StrokeItem,
+        rawColor: Color,
+        clampedOpacity: Float
+    ) {
+        val cellSize = max(1.8f, stroke.size * 0.34f)
+        if (stroke.points.size == 1) {
+            val p0 = stroke.points[0]
+            val pNorm = p0.pressure.coerceIn(0.05f, 1.35f)
+            val darkness = (0.18f + 0.82f * pNorm.pow(1.22f)).coerceIn(0.14f, 1f)
+            val r = max(0.8f, stroke.size * 0.46f)
+            drawCircle(
+                color = rawColor.copy(alpha = (clampedOpacity * darkness * 0.68f).coerceIn(0.04f, 1f)),
+                radius = r,
+                center = Offset(p0.x, p0.y)
+            )
+            return
+        }
+
+        var prevMid = Offset(stroke.points[0].x, stroke.points[0].y)
+        for (i in 1 until stroke.points.size) {
+            val curr = stroke.points[i - 1]
+            val next = stroke.points[i]
+            val mid = if (i < stroke.points.size - 1) {
+                Offset((curr.x + next.x) * 0.5f, (curr.y + next.y) * 0.5f)
+            } else {
+                Offset(next.x, next.y)
+            }
+            val pNorm = ((curr.pressure + next.pressure) * 0.5f).coerceIn(0.05f, 1.35f)
+            // Lighter strokes look faded; harder presses look darker and denser
+            val darkness = (0.18f + 0.82f * pNorm.pow(1.25f)).coerceIn(0.14f, 1f)
+            val segWidth = max(1.1f, stroke.size * (0.80f + 0.28f * pNorm))
+
+            val segPath = Path().apply {
+                moveTo(prevMid.x, prevMid.y)
+                quadraticTo(curr.x, curr.y, mid.x, mid.y)
+            }
+            // Soft dry graphite base wash
+            drawPath(
+                path = segPath,
+                color = rawColor.copy(alpha = (clampedOpacity * darkness * 0.36f).coerceIn(0.03f, 0.92f)),
+                style = Stroke(
+                    width = segWidth,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+
+            // Deterministic grainy graphite flecks anchored to paper world grid
+            val dx = mid.x - prevMid.x
+            val dy = mid.y - prevMid.y
+            val segLen = hypot(dx, dy)
+            val step = max(1.6f, stroke.size * 0.36f)
+            val steps = max(1, (segLen / step).toInt().coerceAtMost(48))
+            val nx = if (segLen > 0.01f) -dy / segLen else 0f
+            val ny = if (segLen > 0.01f) dx / segLen else 1f
+            val strands = if (segWidth >= 6f) 3 else 2
+
+            for (sIdx in 0..steps) {
+                val t = sIdx.toFloat() / steps.toFloat()
+                val invT = 1f - t
+                val bx = invT * invT * prevMid.x + 2f * invT * t * curr.x + t * t * mid.x
+                val by = invT * invT * prevMid.y + 2f * invT * t * curr.y + t * t * mid.y
+                val gx = floor(bx / cellSize).toInt()
+                val gy = floor(by / cellSize).toInt()
+
+                for (strand in 0 until strands) {
+                    val hPresence = graphiteHash01(gx, gy, strand * 31 + 7)
+                    // Harder press fills more paper tooth valleys
+                    val threshold = (0.56f - 0.38f * pNorm).coerceIn(0.12f, 0.62f)
+                    if (hPresence >= threshold) {
+                        val spread = (graphiteHash01(gx, gy, strand * 17 + 3) - 0.5f) * segWidth * 0.82f
+                        val jitterAlong = (graphiteHash01(gx, gy, strand * 13 + 11) - 0.5f) * step * 0.6f
+                        val px = bx + nx * spread + (if (segLen > 0.01f) (dx / segLen) * jitterAlong else 0f)
+                        val py = by + ny * spread + (if (segLen > 0.01f) (dy / segLen) * jitterAlong else 0f)
+                        val fleckRadius = max(0.55f, segWidth * (0.14f + 0.16f * graphiteHash01(gx, gy, strand + 29)))
+                        val fleckAlpha = (clampedOpacity * darkness * (0.45f + 0.52f * hPresence)).coerceIn(0.04f, 1f)
+                        drawCircle(
+                            color = rawColor.copy(alpha = fleckAlpha),
+                            radius = fleckRadius,
+                            center = Offset(px, py)
+                        )
+                    }
+                }
+            }
+            prevMid = mid
+        }
+    }
+
+    private fun DrawScope.drawComposeMarkerStroke(
+        stroke: StrokeItem,
+        rawColor: Color,
+        clampedOpacity: Float
+    ) {
+        // Thick, bold, opaque line with an angled flat-tip chisel feel
+        val markerAlpha = (0.55f + clampedOpacity * 0.45f).coerceIn(0.55f, 1f)
+        val markerColor = rawColor.copy(alpha = markerAlpha)
+        val boldWidth = max(2.4f, stroke.size * 1.35f)
+        // 32-degree angled flat chisel nib vector
+        val halfNib = boldWidth * 0.5f
+        val nibDx = halfNib * 0.848f
+        val nibDy = -halfNib * 0.530f
+
+        if (stroke.points.size == 1) {
+            val p = stroke.points[0]
+            val cap = Path().apply {
+                moveTo(p.x - nibDx - nibDy * 0.32f, p.y - nibDy + nibDx * 0.32f)
+                lineTo(p.x + nibDx - nibDy * 0.32f, p.y + nibDy + nibDx * 0.32f)
+                lineTo(p.x + nibDx + nibDy * 0.32f, p.y + nibDy - nibDx * 0.32f)
+                lineTo(p.x - nibDx + nibDy * 0.32f, p.y - nibDy - nibDx * 0.32f)
+                close()
+            }
+            drawPath(path = cap, color = markerColor)
+            return
+        }
+
+        val ribbon = Path()
+        var prevX = stroke.points[0].x
+        var prevY = stroke.points[0].y
+        for (i in 1 until stroke.points.size) {
+            val curr = stroke.points[i - 1]
+            val next = stroke.points[i]
+            val endX = if (i < stroke.points.size - 1) (curr.x + next.x) * 0.5f else next.x
+            val endY = if (i < stroke.points.size - 1) (curr.y + next.y) * 0.5f else next.y
+            val subSteps = max(1, (hypot(endX - prevX, endY - prevY) / max(2.5f, boldWidth * 0.30f)).toInt().coerceAtMost(16))
+            var sx = prevX
+            var sy = prevY
+            for (s in 1..subSteps) {
+                val t = s.toFloat() / subSteps.toFloat()
+                val invT = 1f - t
+                val tx = invT * invT * prevX + 2f * invT * t * curr.x + t * t * endX
+                val ty = invT * invT * prevY + 2f * invT * t * curr.y + t * t * endY
+                ribbon.moveTo(sx - nibDx, sy - nibDy)
+                ribbon.lineTo(sx + nibDx, sy + nibDy)
+                ribbon.lineTo(tx + nibDx, ty + nibDy)
+                ribbon.lineTo(tx - nibDx, ty - nibDy)
+                ribbon.close()
+                sx = tx
+                sy = ty
+            }
+            prevX = endX
+            prevY = endY
+        }
+        drawPath(path = ribbon, color = markerColor)
+        // Thin core pass seals any sub-pixel polygon seams cleanly
+        drawPath(
+            path = buildComposePath(stroke.points),
+            color = markerColor,
+            style = Stroke(
+                width = max(1.4f, boldWidth * 0.42f),
+                cap = StrokeCap.Square,
+                join = StrokeJoin.Bevel
+            )
+        )
+    }
+
     /**
      * Draws a StrokeItem onto an Android native Canvas (used for offscreen bitmap layer cache,
-     * thumbnails, and crisp PNG exports).
+     * thumbnails, crisp PNG exports, and multi-page A4 PDF exports).
      */
     fun drawAndroidStroke(
         canvas: AndroidCanvas,
@@ -203,7 +545,7 @@ object StrokeRenderer {
                 val alpha = (stroke.opacity.coerceIn(0.05f, 1f) * 255f).roundToInt().coerceIn(1, 255)
                 paint.color = (raw and 0x00FFFFFF) or (alpha shl 24)
                 paint.strokeWidth = stroke.size
-                paint.strokeCap = AndroidPaint.Cap.SQUARE // Flat chisel tip
+                paint.strokeCap = AndroidPaint.Cap.SQUARE
                 paint.strokeJoin = AndroidPaint.Join.BEVEL
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     paint.blendMode = if (isDarkCanvas) AndroidBlendMode.PLUS else AndroidBlendMode.MULTIPLY
@@ -219,39 +561,292 @@ object StrokeRenderer {
                 }
             }
             else -> {
-                val raw = stroke.colorArgb.toInt()
-                val alpha = (stroke.opacity.coerceIn(0.05f, 1f) * 255f).roundToInt().coerceIn(1, 255)
-                paint.color = (raw and 0x00FFFFFF) or (alpha shl 24)
-                paint.strokeCap = AndroidPaint.Cap.ROUND
-                paint.strokeJoin = AndroidPaint.Join.ROUND
+                val rawRgb = stroke.colorArgb.toInt() and 0x00FFFFFF
+                val clampedOpacity = stroke.opacity.coerceIn(0.05f, 1f)
 
-                val hasPressureVariance = stroke.points.size > 3 &&
-                    (stroke.points.maxOf { it.pressure } - stroke.points.minOf { it.pressure }) > 0.08f
+                when (stroke.penType) {
+                    PenType.PEN -> {
+                        val alpha = (clampedOpacity * 255f).roundToInt().coerceIn(1, 255)
+                        paint.color = rawRgb or (alpha shl 24)
+                        paint.strokeCap = AndroidPaint.Cap.ROUND
+                        paint.strokeJoin = AndroidPaint.Join.ROUND
+                        paint.strokeWidth = max(1f, stroke.size)
+                        canvas.drawPath(buildAndroidPath(stroke.points), paint)
+                    }
 
-                if (!hasPressureVariance) {
-                    paint.strokeWidth = stroke.size
-                    canvas.drawPath(buildAndroidPath(stroke.points), paint)
-                } else {
-                    var prevMidX = stroke.points[0].x
-                    var prevMidY = stroke.points[0].y
-                    val seg = AndroidPath()
-                    for (i in 1 until stroke.points.size) {
-                        val curr = stroke.points[i - 1]
-                        val next = stroke.points[i]
-                        val midX = if (i < stroke.points.size - 1) (curr.x + next.x) * 0.5f else next.x
-                        val midY = if (i < stroke.points.size - 1) (curr.y + next.y) * 0.5f else next.y
-                        seg.reset()
-                        seg.moveTo(prevMidX, prevMidY)
-                        seg.quadTo(curr.x, curr.y, midX, midY)
-                        val pFactor = (0.45f + curr.pressure.coerceIn(0.1f, 1.5f) * 0.85f)
-                        paint.strokeWidth = max(1f, stroke.size * pFactor)
-                        canvas.drawPath(seg, paint)
-                        prevMidX = midX
-                        prevMidY = midY
+                    PenType.FOUNTAIN_PEN -> {
+                        val alpha = (clampedOpacity * 255f).roundToInt().coerceIn(1, 255)
+                        paint.color = rawRgb or (alpha shl 24)
+                        if (stroke.points.size == 1) {
+                            val p0 = stroke.points[0]
+                            val r = max(0.8f, stroke.size * (0.35f + p0.pressure.coerceIn(0.1f, 1.4f) * 0.25f))
+                            paint.style = AndroidPaint.Style.FILL
+                            canvas.drawCircle(p0.x, p0.y, r, paint)
+                        } else {
+                            paint.style = AndroidPaint.Style.STROKE
+                            paint.strokeCap = AndroidPaint.Cap.ROUND
+                            paint.strokeJoin = AndroidPaint.Join.ROUND
+                            val segCount = stroke.points.size - 1
+                            var prevMidX = stroke.points[0].x
+                            var prevMidY = stroke.points[0].y
+                            var smoothedW = computeFountainSegmentWidth(
+                                stroke.size,
+                                stroke.points[0],
+                                stroke.points[1],
+                                0,
+                                segCount
+                            )
+                            val seg = AndroidPath()
+                            for (i in 1 until stroke.points.size) {
+                                val curr = stroke.points[i - 1]
+                                val next = stroke.points[i]
+                                val midX = if (i < stroke.points.size - 1) (curr.x + next.x) * 0.5f else next.x
+                                val midY = if (i < stroke.points.size - 1) (curr.y + next.y) * 0.5f else next.y
+                                val targetW = computeFountainSegmentWidth(
+                                    stroke.size,
+                                    curr,
+                                    next,
+                                    i - 1,
+                                    segCount
+                                )
+                                smoothedW = smoothedW * 0.42f + targetW * 0.58f
+                                seg.reset()
+                                seg.moveTo(prevMidX, prevMidY)
+                                seg.quadTo(curr.x, curr.y, midX, midY)
+                                paint.strokeWidth = smoothedW
+                                canvas.drawPath(seg, paint)
+                                prevMidX = midX
+                                prevMidY = midY
+                            }
+                        }
+                    }
+
+                    PenType.BRUSH -> {
+                        val hasPressureVariance = stroke.points.size > 2 &&
+                            (stroke.points.maxOf { it.pressure } - stroke.points.minOf { it.pressure }) > 0.05f
+                        val haloAlpha = (clampedOpacity * 0.20f * 255f).roundToInt().coerceIn(4, 115)
+                        val coreAlpha = (clampedOpacity * 0.94f * 255f).roundToInt().coerceIn(12, 255)
+
+                        if (stroke.points.size == 1) {
+                            val p0 = stroke.points[0]
+                            val r = max(1f, stroke.size * (0.28f + p0.pressure.coerceIn(0.1f, 1.4f) * 0.55f))
+                            paint.style = AndroidPaint.Style.FILL
+                            paint.color = rawRgb or (haloAlpha shl 24)
+                            canvas.drawCircle(p0.x, p0.y, r * 1.22f, paint)
+                            paint.color = rawRgb or (coreAlpha shl 24)
+                            canvas.drawCircle(p0.x, p0.y, r, paint)
+                        } else {
+                            paint.style = AndroidPaint.Style.STROKE
+                            paint.strokeCap = AndroidPaint.Cap.ROUND
+                            paint.strokeJoin = AndroidPaint.Join.ROUND
+                            val segCount = stroke.points.size - 1
+                            var prevMidX = stroke.points[0].x
+                            var prevMidY = stroke.points[0].y
+                            var smoothedW = computeBrushSegmentWidth(
+                                stroke.size,
+                                stroke.points[0],
+                                stroke.points[1],
+                                0,
+                                segCount,
+                                hasPressureVariance
+                            )
+                            val seg = AndroidPath()
+                            for (i in 1 until stroke.points.size) {
+                                val curr = stroke.points[i - 1]
+                                val next = stroke.points[i]
+                                val midX = if (i < stroke.points.size - 1) (curr.x + next.x) * 0.5f else next.x
+                                val midY = if (i < stroke.points.size - 1) (curr.y + next.y) * 0.5f else next.y
+                                val targetW = computeBrushSegmentWidth(
+                                    stroke.size,
+                                    curr,
+                                    next,
+                                    i - 1,
+                                    segCount,
+                                    hasPressureVariance
+                                )
+                                smoothedW = smoothedW * 0.38f + targetW * 0.62f
+                                seg.reset()
+                                seg.moveTo(prevMidX, prevMidY)
+                                seg.quadTo(curr.x, curr.y, midX, midY)
+
+                                paint.color = rawRgb or (haloAlpha shl 24)
+                                paint.strokeWidth = smoothedW * 1.24f
+                                canvas.drawPath(seg, paint)
+
+                                paint.color = rawRgb or (coreAlpha shl 24)
+                                paint.strokeWidth = smoothedW
+                                canvas.drawPath(seg, paint)
+
+                                prevMidX = midX
+                                prevMidY = midY
+                            }
+                        }
+                    }
+
+                    PenType.PENCIL -> {
+                        drawAndroidPencilStroke(canvas, stroke, rawRgb, clampedOpacity, paint)
+                    }
+
+                    PenType.MARKER -> {
+                        drawAndroidMarkerStroke(canvas, stroke, rawRgb, clampedOpacity, paint)
                     }
                 }
             }
         }
+    }
+
+    private fun drawAndroidPencilStroke(
+        canvas: AndroidCanvas,
+        stroke: StrokeItem,
+        rawRgb: Int,
+        clampedOpacity: Float,
+        paint: AndroidPaint
+    ) {
+        val cellSize = max(1.8f, stroke.size * 0.34f)
+        if (stroke.points.size == 1) {
+            val p0 = stroke.points[0]
+            val pNorm = p0.pressure.coerceIn(0.05f, 1.35f)
+            val darkness = (0.18f + 0.82f * pNorm.pow(1.22f)).coerceIn(0.14f, 1f)
+            val alpha = (clampedOpacity * darkness * 0.68f * 255f).roundToInt().coerceIn(8, 255)
+            paint.style = AndroidPaint.Style.FILL
+            paint.color = rawRgb or (alpha shl 24)
+            canvas.drawCircle(p0.x, p0.y, max(0.8f, stroke.size * 0.46f), paint)
+            return
+        }
+
+        val seg = AndroidPath()
+        var prevMidX = stroke.points[0].x
+        var prevMidY = stroke.points[0].y
+        for (i in 1 until stroke.points.size) {
+            val curr = stroke.points[i - 1]
+            val next = stroke.points[i]
+            val midX = if (i < stroke.points.size - 1) (curr.x + next.x) * 0.5f else next.x
+            val midY = if (i < stroke.points.size - 1) (curr.y + next.y) * 0.5f else next.y
+            val pNorm = ((curr.pressure + next.pressure) * 0.5f).coerceIn(0.05f, 1.35f)
+            val darkness = (0.18f + 0.82f * pNorm.pow(1.25f)).coerceIn(0.14f, 1f)
+            val segWidth = max(1.1f, stroke.size * (0.80f + 0.28f * pNorm))
+
+            seg.reset()
+            seg.moveTo(prevMidX, prevMidY)
+            seg.quadTo(curr.x, curr.y, midX, midY)
+
+            val baseAlpha = (clampedOpacity * darkness * 0.36f * 255f).roundToInt().coerceIn(6, 235)
+            paint.style = AndroidPaint.Style.STROKE
+            paint.strokeCap = AndroidPaint.Cap.ROUND
+            paint.strokeJoin = AndroidPaint.Join.ROUND
+            paint.strokeWidth = segWidth
+            paint.color = rawRgb or (baseAlpha shl 24)
+            canvas.drawPath(seg, paint)
+
+            val dx = midX - prevMidX
+            val dy = midY - prevMidY
+            val segLen = hypot(dx, dy)
+            val step = max(1.6f, stroke.size * 0.36f)
+            val steps = max(1, (segLen / step).toInt().coerceAtMost(48))
+            val nx = if (segLen > 0.01f) -dy / segLen else 0f
+            val ny = if (segLen > 0.01f) dx / segLen else 1f
+            val strands = if (segWidth >= 6f) 3 else 2
+
+            paint.style = AndroidPaint.Style.FILL
+            for (sIdx in 0..steps) {
+                val t = sIdx.toFloat() / steps.toFloat()
+                val invT = 1f - t
+                val bx = invT * invT * prevMidX + 2f * invT * t * curr.x + t * t * midX
+                val by = invT * invT * prevMidY + 2f * invT * t * curr.y + t * t * midY
+                val gx = floor(bx / cellSize).toInt()
+                val gy = floor(by / cellSize).toInt()
+
+                for (strand in 0 until strands) {
+                    val hPresence = graphiteHash01(gx, gy, strand * 31 + 7)
+                    val threshold = (0.56f - 0.38f * pNorm).coerceIn(0.12f, 0.62f)
+                    if (hPresence >= threshold) {
+                        val spread = (graphiteHash01(gx, gy, strand * 17 + 3) - 0.5f) * segWidth * 0.82f
+                        val jitterAlong = (graphiteHash01(gx, gy, strand * 13 + 11) - 0.5f) * step * 0.6f
+                        val px = bx + nx * spread + (if (segLen > 0.01f) (dx / segLen) * jitterAlong else 0f)
+                        val py = by + ny * spread + (if (segLen > 0.01f) (dy / segLen) * jitterAlong else 0f)
+                        val fleckRadius = max(0.55f, segWidth * (0.14f + 0.16f * graphiteHash01(gx, gy, strand + 29)))
+                        val fleckAlpha = (clampedOpacity * darkness * (0.45f + 0.52f * hPresence) * 255f)
+                            .roundToInt()
+                            .coerceIn(10, 255)
+                        paint.color = rawRgb or (fleckAlpha shl 24)
+                        canvas.drawCircle(px, py, fleckRadius, paint)
+                    }
+                }
+            }
+            prevMidX = midX
+            prevMidY = midY
+        }
+    }
+
+    private fun drawAndroidMarkerStroke(
+        canvas: AndroidCanvas,
+        stroke: StrokeItem,
+        rawRgb: Int,
+        clampedOpacity: Float,
+        paint: AndroidPaint
+    ) {
+        val markerAlpha = ((0.55f + clampedOpacity * 0.45f).coerceIn(0.55f, 1f) * 255f)
+            .roundToInt()
+            .coerceIn(140, 255)
+        val colorInt = rawRgb or (markerAlpha shl 24)
+        val boldWidth = max(2.4f, stroke.size * 1.35f)
+        val halfNib = boldWidth * 0.5f
+        val nibDx = halfNib * 0.848f
+        val nibDy = -halfNib * 0.530f
+
+        if (stroke.points.size == 1) {
+            val p = stroke.points[0]
+            val cap = AndroidPath().apply {
+                moveTo(p.x - nibDx - nibDy * 0.32f, p.y - nibDy + nibDx * 0.32f)
+                lineTo(p.x + nibDx - nibDy * 0.32f, p.y + nibDy + nibDx * 0.32f)
+                lineTo(p.x + nibDx + nibDy * 0.32f, p.y + nibDy - nibDx * 0.32f)
+                lineTo(p.x - nibDx + nibDy * 0.32f, p.y - nibDy - nibDx * 0.32f)
+                close()
+            }
+            paint.style = AndroidPaint.Style.FILL
+            paint.color = colorInt
+            canvas.drawPath(cap, paint)
+            return
+        }
+
+        val ribbon = AndroidPath()
+        var prevX = stroke.points[0].x
+        var prevY = stroke.points[0].y
+        for (i in 1 until stroke.points.size) {
+            val curr = stroke.points[i - 1]
+            val next = stroke.points[i]
+            val endX = if (i < stroke.points.size - 1) (curr.x + next.x) * 0.5f else next.x
+            val endY = if (i < stroke.points.size - 1) (curr.y + next.y) * 0.5f else next.y
+            val subSteps = max(1, (hypot(endX - prevX, endY - prevY) / max(2.5f, boldWidth * 0.30f)).toInt().coerceAtMost(16))
+            var sx = prevX
+            var sy = prevY
+            for (s in 1..subSteps) {
+                val t = s.toFloat() / subSteps.toFloat()
+                val invT = 1f - t
+                val tx = invT * invT * prevX + 2f * invT * t * curr.x + t * t * endX
+                val ty = invT * invT * prevY + 2f * invT * t * curr.y + t * t * endY
+                ribbon.moveTo(sx - nibDx, sy - nibDy)
+                ribbon.lineTo(sx + nibDx, sy + nibDy)
+                ribbon.lineTo(tx + nibDx, ty + nibDy)
+                ribbon.lineTo(tx - nibDx, ty - nibDy)
+                ribbon.close()
+                sx = tx
+                sy = ty
+            }
+            prevX = endX
+            prevY = endY
+        }
+
+        paint.style = AndroidPaint.Style.FILL
+        paint.color = colorInt
+        canvas.drawPath(ribbon, paint)
+
+        paint.style = AndroidPaint.Style.STROKE
+        paint.strokeCap = AndroidPaint.Cap.SQUARE
+        paint.strokeJoin = AndroidPaint.Join.BEVEL
+        paint.strokeWidth = max(1.4f, boldWidth * 0.42f)
+        paint.color = colorInt
+        canvas.drawPath(buildAndroidPath(stroke.points), paint)
     }
 
     /**
@@ -476,7 +1071,13 @@ object StrokeRenderer {
      */
     fun hitTestStroke(stroke: StrokeItem, cx: Float, cy: Float, eraserRadius: Float): Boolean {
         if (stroke.tool == ToolType.ERASER || stroke.points.isEmpty()) return false
-        val threshold = eraserRadius + stroke.size * 0.5f
+        val strokeHalfWidth = when {
+            stroke.tool != ToolType.PEN -> stroke.size * 0.5f
+            stroke.penType == PenType.BRUSH -> stroke.size * 0.80f
+            stroke.penType == PenType.MARKER -> stroke.size * 0.70f
+            else -> stroke.size * 0.5f
+        }
+        val threshold = eraserRadius + strokeHalfWidth
         if (!stroke.bounds().inflate(eraserRadius).contains(Offset(cx, cy))) return false
 
         if (stroke.points.size == 1) {
@@ -653,6 +1254,11 @@ class StrokeBitmapCache {
         var h = strokes.size
         for (s in strokes) {
             h = 31 * h + s.id.hashCode()
+            h = 31 * h + s.tool.ordinal
+            h = 31 * h + s.penType.ordinal
+            h = 31 * h + s.colorArgb.hashCode()
+            h = 31 * h + s.size.toRawBits()
+            h = 31 * h + s.opacity.toRawBits()
             h = 31 * h + s.points.size
             val first = s.points.firstOrNull()
             val last = s.points.lastOrNull()

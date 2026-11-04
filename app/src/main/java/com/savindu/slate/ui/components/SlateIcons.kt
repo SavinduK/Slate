@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.savindu.slate.model.PenType
 import com.savindu.slate.ui.theme.LocalSlatePalette
 import kotlin.math.cos
 import kotlin.math.sin
@@ -75,7 +76,19 @@ enum class SlateIconType {
     FILE_SLATE,
     PDF_DOC,
     LINK,
-    SPEN_BUTTON
+    SPEN_BUTTON,
+    PEN_FOUNTAIN,
+    PEN_BRUSH,
+    PEN_PENCIL,
+    PEN_MARKER
+}
+
+fun penTypeToIcon(penType: PenType): SlateIconType = when (penType) {
+    PenType.PEN -> SlateIconType.PEN
+    PenType.FOUNTAIN_PEN -> SlateIconType.PEN_FOUNTAIN
+    PenType.BRUSH -> SlateIconType.PEN_BRUSH
+    PenType.PENCIL -> SlateIconType.PEN_PENCIL
+    PenType.MARKER -> SlateIconType.PEN_MARKER
 }
 
 /**
@@ -158,6 +171,10 @@ fun SlateVectorIcon(
             SlateIconType.PDF_DOC -> drawPdfDoc(w, h, tint, stroke)
             SlateIconType.LINK -> drawChainLink(w, h, tint, stroke)
             SlateIconType.SPEN_BUTTON -> drawSPenButton(w, h, tint, stroke)
+            SlateIconType.PEN_FOUNTAIN -> drawFountainPen(w, h, tint, stroke)
+            SlateIconType.PEN_BRUSH -> drawBrushPen(w, h, tint, stroke)
+            SlateIconType.PEN_PENCIL -> drawPencil(w, h, tint, stroke)
+            SlateIconType.PEN_MARKER -> drawMarkerPen(w, h, tint, stroke)
         }
     }
 }
@@ -1275,4 +1292,166 @@ private fun DrawScope.drawSPenButton(w: Float, h: Float, tint: Color, stroke: St
         cap = StrokeCap.Round
     )
 }
+
+private fun DrawScope.drawFountainPen(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Upper fountain barrel collar
+    val collar = Path().apply {
+        moveTo(w * 0.56f, h * 0.22f)
+        lineTo(w * 0.72f, h * 0.16f)
+        lineTo(w * 0.84f, h * 0.28f)
+        lineTo(w * 0.78f, h * 0.44f)
+        close()
+    }
+    drawPath(collar, tint, style = stroke)
+
+    // Classic diamond fountain nib tapering to fine split point
+    val nib = Path().apply {
+        moveTo(w * 0.56f, h * 0.22f)
+        lineTo(w * 0.32f, h * 0.36f)
+        lineTo(w * 0.17f, h * 0.83f)
+        lineTo(w * 0.64f, h * 0.68f)
+        lineTo(w * 0.78f, h * 0.44f)
+        close()
+    }
+    drawPath(nib, tint, style = stroke)
+
+    // Central capillary slit from nib tip to breather hole
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.19f, h * 0.81f),
+        end = Offset(w * 0.43f, h * 0.57f),
+        strokeWidth = stroke.width * 0.88f,
+        cap = StrokeCap.Round
+    )
+
+    // Classic circular breather hole
+    drawCircle(
+        color = tint,
+        radius = w * 0.055f,
+        center = Offset(w * 0.48f, h * 0.52f),
+        style = Stroke(width = stroke.width * 0.88f)
+    )
+}
+
+private fun DrawScope.drawBrushPen(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Sleek brush handle & metal ferrule
+    val handle = Path().apply {
+        moveTo(w * 0.46f, h * 0.38f)
+        lineTo(w * 0.73f, h * 0.15f)
+        quadraticTo(w * 0.82f, h * 0.12f, w * 0.86f, h * 0.20f)
+        quadraticTo(w * 0.88f, h * 0.28f, w * 0.82f, h * 0.34f)
+        lineTo(w * 0.60f, h * 0.54f)
+        close()
+    }
+    drawPath(handle, tint, style = stroke)
+
+    // Ferrule ring accent
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.52f, h * 0.33f),
+        end = Offset(w * 0.66f, h * 0.47f),
+        strokeWidth = stroke.width * 0.88f,
+        cap = StrokeCap.Round
+    )
+
+    // Soft flexible S-tapered calligraphy brush bristles
+    val brushTip = Path().apply {
+        moveTo(w * 0.46f, h * 0.38f)
+        quadraticTo(w * 0.26f, h * 0.49f, w * 0.25f, h * 0.69f)
+        quadraticTo(w * 0.24f, h * 0.80f, w * 0.15f, h * 0.85f)
+        quadraticTo(w * 0.36f, h * 0.84f, w * 0.50f, h * 0.70f)
+        quadraticTo(w * 0.60f, h * 0.61f, w * 0.60f, h * 0.54f)
+        close()
+    }
+    drawPath(brushTip, tint, style = stroke)
+}
+
+private fun DrawScope.drawPencil(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Hexagonal pencil body + sharpened wood cone
+    val body = Path().apply {
+        moveTo(w * 0.17f, h * 0.83f)
+        lineTo(w * 0.26f, h * 0.56f)
+        lineTo(w * 0.65f, h * 0.17f)
+        lineTo(w * 0.83f, h * 0.35f)
+        lineTo(w * 0.44f, h * 0.74f)
+        close()
+    }
+    drawPath(body, tint, style = stroke)
+
+    // Sharpened wood cone collar
+    val collar = Path().apply {
+        moveTo(w * 0.26f, h * 0.56f)
+        quadraticTo(w * 0.35f, h * 0.60f, w * 0.44f, h * 0.74f)
+    }
+    drawPath(collar, tint, style = stroke)
+
+    // Central hexagonal facet ridge along barrel
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.36f, h * 0.64f),
+        end = Offset(w * 0.72f, h * 0.28f),
+        strokeWidth = stroke.width * 0.82f,
+        cap = StrokeCap.Round
+    )
+
+    // Eraser ferrule band near top
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.57f, h * 0.25f),
+        end = Offset(w * 0.75f, h * 0.43f),
+        strokeWidth = stroke.width * 0.90f,
+        cap = StrokeCap.Round
+    )
+
+    // Filled graphite lead tip
+    val lead = Path().apply {
+        moveTo(w * 0.17f, h * 0.83f)
+        lineTo(w * 0.22f, h * 0.69f)
+        lineTo(w * 0.31f, h * 0.78f)
+        close()
+    }
+    drawPath(lead, tint)
+}
+
+private fun DrawScope.drawMarkerPen(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // Broad bold marker barrel
+    val barrel = Path().apply {
+        moveTo(w * 0.31f, h * 0.56f)
+        lineTo(w * 0.62f, h * 0.16f)
+        lineTo(w * 0.85f, h * 0.36f)
+        lineTo(w * 0.52f, h * 0.73f)
+        close()
+    }
+    drawPath(barrel, tint, style = stroke)
+
+    // Barrel cap seam
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.48f, h * 0.34f),
+        end = Offset(w * 0.70f, h * 0.53f),
+        strokeWidth = stroke.width * 0.9f,
+        cap = StrokeCap.Round
+    )
+
+    // Broad flat-tip angled marker nib (filled accent + outline)
+    val flatTip = Path().apply {
+        moveTo(w * 0.31f, h * 0.56f)
+        lineTo(w * 0.17f, h * 0.75f)
+        lineTo(w * 0.35f, h * 0.81f)
+        lineTo(w * 0.52f, h * 0.73f)
+        close()
+    }
+    drawPath(flatTip, tint.copy(alpha = 0.24f))
+    drawPath(flatTip, tint, style = stroke)
+
+    // Bold flat-tip underline stroke
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.18f, h * 0.87f),
+        end = Offset(w * 0.66f, h * 0.87f),
+        strokeWidth = stroke.width * 1.35f,
+        cap = StrokeCap.Square
+    )
+}
+
 

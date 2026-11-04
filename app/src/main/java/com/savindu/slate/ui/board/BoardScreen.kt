@@ -122,6 +122,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.savindu.slate.model.EraserMode
+import com.savindu.slate.model.PenType
 import com.savindu.slate.ui.board.PageTemplateRenderer.drawComposePageTemplate
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.SelectionMode
@@ -144,6 +145,7 @@ import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.SlidingToolGlassCapsule
 import com.savindu.slate.ui.components.liquidGlass
 import com.savindu.slate.ui.components.liquidGlassBackdropSource
+import com.savindu.slate.ui.components.penTypeToIcon
 import com.savindu.slate.ui.components.rememberLiquidGlassBackdrop
 import com.savindu.slate.ui.theme.LocalSlatePalette
 import com.savindu.slate.ui.theme.OutfitFontFamily
@@ -249,7 +251,11 @@ fun BoardScreen(
     }
 
     BackHandler {
-        if (canvasPastePrompt != null ||
+        if (isEditingTitle) {
+            isEditingTitle = false
+            viewModel.commitTitleEdit()
+            focusManager.clearFocus()
+        } else if (canvasPastePrompt != null ||
             uiState.activePopover != ActivePopover.NONE ||
             uiState.selectedImageId != null ||
             uiState.editingTextId != null ||
@@ -406,6 +412,12 @@ fun BoardScreen(
                                     canvasPastePrompt = null
                                 }
 
+                                if (isEditingTitle) {
+                                    isEditingTitle = false
+                                    viewModel.commitTitleEdit()
+                                    focusManager.clearFocus()
+                                }
+
                                 if (currentState.activePopover != ActivePopover.NONE ||
                                     currentState.isCustomizingFavourites
                                 ) {
@@ -416,6 +428,9 @@ fun BoardScreen(
                                 val isSelectTool = currentState.activeTool == ToolType.SELECT
                                 val isShapeTool = currentState.activeTool == ToolType.SHAPE
                                 val isDrawingInput = isStylus || firstDown.type == PointerType.Mouse || allowFingerDraw
+                                var lastStrokeSampleTimeMs = firstDown.uptimeMillis
+                                var lastStrokeScreenPos = startScreenPos
+                                var smoothedPointerSpeed = 0f
 
                                 val startWorld = screenToWorld(
                                     startScreenPos,
@@ -732,6 +747,16 @@ fun BoardScreen(
                                         }
 
                                         for (hist in pointer.historical) {
+                                            val dtMs = (hist.uptimeMillis - lastStrokeSampleTimeMs).coerceAtLeast(1L)
+                                            val distPx = hypot(
+                                                hist.position.x - lastStrokeScreenPos.x,
+                                                hist.position.y - lastStrokeScreenPos.y
+                                            )
+                                            val rawSpeed = (distPx / dtMs.toFloat()).coerceIn(0f, 3.5f)
+                                            smoothedPointerSpeed = smoothedPointerSpeed * 0.45f + rawSpeed * 0.55f
+                                            lastStrokeSampleTimeMs = hist.uptimeMillis
+                                            lastStrokeScreenPos = hist.position
+
                                             val wPt = screenToWorld(
                                                 hist.position,
                                                 currentState.zoomScale,
@@ -742,9 +767,24 @@ fun BoardScreen(
                                                     viewModel.eraseLineAt(wPt.x, wPt.y)
                                                 }
                                             } else {
-                                                appendFilteredPoint(livePoints, wPt, pointer.pressure)
+                                                appendFilteredPoint(
+                                                    livePoints,
+                                                    wPt,
+                                                    pointer.pressure,
+                                                    smoothedPointerSpeed
+                                                )
                                             }
                                         }
+
+                                        val dtCurrMs = (pointer.uptimeMillis - lastStrokeSampleTimeMs).coerceAtLeast(1L)
+                                        val distCurrPx = hypot(
+                                            pointer.position.x - lastStrokeScreenPos.x,
+                                            pointer.position.y - lastStrokeScreenPos.y
+                                        )
+                                        val rawCurrSpeed = (distCurrPx / dtCurrMs.toFloat()).coerceIn(0f, 3.5f)
+                                        smoothedPointerSpeed = smoothedPointerSpeed * 0.45f + rawCurrSpeed * 0.55f
+                                        lastStrokeSampleTimeMs = pointer.uptimeMillis
+                                        lastStrokeScreenPos = pointer.position
 
                                         val currWorld = screenToWorld(
                                             pointer.position,
@@ -758,10 +798,20 @@ fun BoardScreen(
                                                     viewModel.eraseLineAt(currWorld.x, currWorld.y)
                                                 }
                                             } else {
-                                                appendFilteredPoint(livePoints, currWorld, pointer.pressure)
+                                                appendFilteredPoint(
+                                                    livePoints,
+                                                    currWorld,
+                                                    pointer.pressure,
+                                                    smoothedPointerSpeed
+                                                )
                                             }
                                         } else {
-                                            appendFilteredPoint(livePoints, currWorld, pointer.pressure)
+                                            appendFilteredPoint(
+                                                livePoints,
+                                                currWorld,
+                                                pointer.pressure,
+                                                smoothedPointerSpeed
+                                            )
                                         }
                                         pointer.consume()
                                     } else {
@@ -973,6 +1023,7 @@ fun BoardScreen(
                             val liveStroke = StrokeItem(
                                 id = "live",
                                 tool = liveTool,
+                                penType = uiState.penType,
                                 colorArgb = if (liveTool == ToolType.HIGHLIGHTER) uiState.highlighterColor else uiState.penColor,
                                 size = when (liveTool) {
                                     ToolType.HIGHLIGHTER -> uiState.highlighterSize
@@ -1277,11 +1328,20 @@ fun BoardScreen(
                                 title = uiState.title,
                                 isEditingTitle = isEditingTitle,
                                 onToggleEditTitle = { editing ->
-                                    isEditingTitle = editing
-                                    if (!editing) viewModel.commitTitleEdit()
+                                    if (editing) {
+                                        viewModel.beginTitleEdit()
+                                        isEditingTitle = true
+                                    } else {
+                                        isEditingTitle = false
+                                        viewModel.commitTitleEdit()
+                                    }
                                 },
                                 onTitleChange = viewModel::updateBoardTitle,
                                 onBack = {
+                                    if (isEditingTitle) {
+                                        isEditingTitle = false
+                                        viewModel.commitTitleEdit()
+                                    }
                                     viewModel.stopBoardSessionAndSave()
                                     onNavigateBack()
                                 },
@@ -1290,6 +1350,7 @@ fun BoardScreen(
 
                             TopCenterToolsCapsule(
                                 activeTool = uiState.activeTool,
+                                activePenType = uiState.penType,
                                 activeShapeKind = uiState.activeShapeKind,
                                 selectionMode = uiState.selectionMode,
                                 onToolTapped = viewModel::onToolTapped,
@@ -1340,11 +1401,20 @@ fun BoardScreen(
                                 title = uiState.title,
                                 isEditingTitle = isEditingTitle,
                                 onToggleEditTitle = { editing ->
-                                    isEditingTitle = editing
-                                    if (!editing) viewModel.commitTitleEdit()
+                                    if (editing) {
+                                        viewModel.beginTitleEdit()
+                                        isEditingTitle = true
+                                    } else {
+                                        isEditingTitle = false
+                                        viewModel.commitTitleEdit()
+                                    }
                                 },
                                 onTitleChange = viewModel::updateBoardTitle,
                                 onBack = {
+                                    if (isEditingTitle) {
+                                        isEditingTitle = false
+                                        viewModel.commitTitleEdit()
+                                    }
                                     viewModel.stopBoardSessionAndSave()
                                     onNavigateBack()
                                 },
@@ -1366,6 +1436,7 @@ fun BoardScreen(
 
                         TopCenterToolsCapsule(
                             activeTool = uiState.activeTool,
+                            activePenType = uiState.penType,
                             activeShapeKind = uiState.activeShapeKind,
                             selectionMode = uiState.selectionMode,
                             onToolTapped = viewModel::onToolTapped
@@ -1396,7 +1467,8 @@ fun BoardScreen(
                         ToolType.PEN,
                         uiState.penColor,
                         uiState.penSize,
-                        uiState.penOpacity
+                        uiState.penOpacity,
+                        uiState.penType
                     )
                 )
                 val highlighterPresetFavIdx = uiState.matchingFavouriteIndex(
@@ -1419,10 +1491,12 @@ fun BoardScreen(
                     ) {
                         BrushSettingsGlassPopover(
                             isHighlighter = false,
+                            penType = uiState.penType,
                             colorArgb = uiState.penColor,
                             size = uiState.penSize,
                             opacity = uiState.penOpacity,
                             isAlreadyFavourite = penPresetFavIdx >= 0,
+                            onPenTypeChange = { viewModel.updatePenSettings(penType = it) },
                             onColorChange = { viewModel.updatePenSettings(color = it) },
                             onSizeChange = { viewModel.updatePenSettings(size = it) },
                             onOpacityChange = { viewModel.updatePenSettings(opacity = it) },
@@ -1959,6 +2033,7 @@ private fun TopLeftBackAndTitleRow(
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (isEditingTitle) {
+                    val renamePlaceholder = stringResource(R.string.rename_slate_placeholder)
                     BasicTextField(
                         value = title,
                         onValueChange = onTitleChange,
@@ -1972,6 +2047,20 @@ private fun TopLeftBackAndTitleRow(
                         keyboardActions = KeyboardActions(
                             onDone = { onToggleEditTitle(false) }
                         ),
+                        decorationBox = { innerTextField ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (title.isEmpty()) {
+                                    Text(
+                                        text = renamePlaceholder,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = palette.textSecondary.copy(alpha = 0.58f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
@@ -1996,6 +2085,7 @@ private fun TopLeftBackAndTitleRow(
 @Composable
 private fun TopCenterToolsCapsule(
     activeTool: ToolType,
+    activePenType: PenType,
     activeShapeKind: ShapeKind,
     selectionMode: SelectionMode,
     onToolTapped: (ToolType) -> Unit,
@@ -2010,6 +2100,7 @@ private fun TopCenterToolsCapsule(
         ToolType.SELECT
     )
     val selectedIdx = tools.indexOf(activeTool).coerceAtLeast(0)
+    val penIcon = penTypeToIcon(activePenType)
     val shapeIcon = if (activeTool == ToolType.SHAPE) {
         shapeKindToIcon(activeShapeKind)
     } else {
@@ -2024,7 +2115,7 @@ private fun TopCenterToolsCapsule(
     SlidingToolGlassCapsule(
         selectedIndex = selectedIdx,
         icons = listOf(
-            SlateIconType.PEN to stringResource(R.string.tool_pen),
+            penIcon to stringResource(R.string.tool_pen),
             SlateIconType.ERASER to stringResource(R.string.tool_eraser),
             SlateIconType.HIGHLIGHTER to stringResource(R.string.tool_highlighter),
             SlateIconType.TEXT to stringResource(R.string.tool_text),
@@ -2762,12 +2853,14 @@ private fun screenCenterToWorld(viewportSize: IntSize, scale: Float, panOffset: 
 private fun appendFilteredPoint(
     buffer: MutableList<StrokePoint>,
     worldPos: Offset,
-    pressure: Float
+    pressure: Float,
+    speed: Float = 0f
 ) {
     val cleanPressure = pressure.coerceIn(0.05f, 1.5f)
+    val cleanSpeed = speed.coerceIn(0f, 3.5f)
     val last = buffer.lastOrNull()
     if (last == null || hypot(worldPos.x - last.x, worldPos.y - last.y) >= 1.2f) {
-        buffer.add(StrokePoint(worldPos.x, worldPos.y, cleanPressure))
+        buffer.add(StrokePoint(worldPos.x, worldPos.y, cleanPressure, cleanSpeed))
     }
 }
 

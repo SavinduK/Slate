@@ -1021,7 +1021,8 @@ class ExampleRobolectricTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertFalse(vm.homeState.value.sPenHoldToErase)
         assertFalse(vm.boardState.value.sPenHoldToErase)
-        for (i in 0 until 20) {
+        for (i in 0 until 40) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             if (!repo.loadPreferences().sPenHoldToErase) break
             Thread.sleep(20)
         }
@@ -1030,7 +1031,8 @@ class ExampleRobolectricTest {
         vm.toggleSPenHoldToErase()
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertTrue(vm.homeState.value.sPenHoldToErase)
-        for (i in 0 until 20) {
+        for (i in 0 until 40) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             if (repo.loadPreferences().sPenHoldToErase) break
             Thread.sleep(20)
         }
@@ -1045,7 +1047,8 @@ class ExampleRobolectricTest {
         assertTrue(vm.boardState.value.favouritesOnLeft)
         assertEquals(0.24f, vm.boardState.value.favouritesVerticalBias, 0.01f)
 
-        for (i in 0 until 20) {
+        for (i in 0 until 40) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             if (repo.loadPreferences().favouritesOnLeft) break
             Thread.sleep(20)
         }
@@ -1079,5 +1082,196 @@ class ExampleRobolectricTest {
         assertEquals(ToolType.ERASER, strokes[1].tool)
         // Active tool remains PEN after lifting S-Pen
         assertEquals(ToolType.PEN, vm.boardState.value.activeTool)
+        vm.stopBoardSessionAndSave()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun `renaming untitled slate clears default title automatically and restores fallback when blank`() = runTest {
+        // 1. Helper function clears default untitled titles while keeping custom titles intact
+        assertEquals("", com.savindu.slate.model.initialRenameDraftForTitle("Untitled Slate"))
+        assertEquals("", com.savindu.slate.model.initialRenameDraftForTitle("  untitled slate  "))
+        assertEquals("", com.savindu.slate.model.initialRenameDraftForTitle("Untitled Slide"))
+        assertEquals("", com.savindu.slate.model.initialRenameDraftForTitle("   "))
+        assertEquals("Cardiology Lecture", com.savindu.slate.model.initialRenameDraftForTitle("Cardiology Lecture"))
+
+        // 2. Board title rename workflow via SlateViewModel
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+        val created = repo.createNewSlate() // defaults to "Untitled Slate"
+        assertEquals("Untitled Slate", created.title)
+
+        vm.openBoard(created.id)
+        for (i in 0 until 80) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (vm.boardState.value.slateId == created.id) break
+            Thread.sleep(20)
+        }
+        assertEquals(created.id, vm.boardState.value.slateId)
+        assertEquals("Untitled Slate", vm.boardState.value.title)
+
+        // Starting title edit automatically clears "Untitled Slate"
+        vm.beginTitleEdit()
+        assertEquals("", vm.boardState.value.title)
+
+        // Committing while still empty safely restores "Untitled Slate"
+        vm.commitTitleEdit()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals("Untitled Slate", vm.boardState.value.title)
+
+        // Starting title edit again clears it, and typing a real name persists the custom name
+        vm.beginTitleEdit()
+        assertEquals("", vm.boardState.value.title)
+        vm.updateBoardTitle("Organic Chemistry")
+        vm.commitTitleEdit()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals("Organic Chemistry", vm.boardState.value.title)
+
+        // Editing an already-named slate preserves its existing custom title
+        vm.beginTitleEdit()
+        assertEquals("Organic Chemistry", vm.boardState.value.title)
+        vm.stopBoardSessionAndSave()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun `five pen types persist in v6 format preferences favourites and render distinct strokes and icons`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        // 1. Verify each of the 5 pen types maps to its own distinct icon
+        val allPenTypes = com.savindu.slate.model.PenType.entries
+        assertEquals(5, allPenTypes.size)
+        val distinctIcons = allPenTypes.map { com.savindu.slate.ui.components.penTypeToIcon(it) }.toSet()
+        assertEquals(5, distinctIcons.size)
+
+        // 2. Open a board and commit strokes with all 5 pen types + speed data
+        val slate = repo.createNewSlate("Pen Showcase")
+        vm.openBoard(slate.id)
+        for (i in 0 until 80) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (vm.boardState.value.slateId == slate.id) break
+            Thread.sleep(20)
+        }
+        assertEquals(slate.id, vm.boardState.value.slateId)
+
+        allPenTypes.forEachIndexed { idx, pType ->
+            vm.updatePenSettings(penType = pType, size = 8f + idx, color = 0xFF181C24L)
+            assertEquals(pType, vm.boardState.value.penType)
+            val baseY = 60f + idx * 45f
+            vm.commitStroke(
+                points = listOf(
+                    StrokePoint(30f, baseY, pressure = 0.25f, speed = 0.3f),
+                    StrokePoint(110f, baseY + 12f, pressure = 0.85f, speed = 1.4f),
+                    StrokePoint(200f, baseY, pressure = 0.40f, speed = 2.1f)
+                )
+            )
+        }
+        assertEquals(5, vm.boardState.value.strokes.size)
+
+        vm.stopBoardSessionAndSave()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        for (i in 0 until 100) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            val diskDoc = repo.loadSlate(slate.id)
+            if (diskDoc != null && diskDoc.strokes.size == 5) break
+            Thread.sleep(25)
+        }
+
+        val reloaded = repo.loadSlate(slate.id)
+        assertNotNull(reloaded)
+        assertEquals(5, reloaded!!.strokes.size)
+        allPenTypes.forEachIndexed { idx, expectedType ->
+            assertEquals(expectedType, reloaded.strokes[idx].penType)
+        }
+        assertEquals(1.4f, reloaded.strokes[1].points[1].speed, 0.01f)
+
+        // 3. Preferences & Favourites persist activePenType and per-slot penType
+        val favPresets = listOf(
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFF181C24L, 5f, 1f, com.savindu.slate.model.PenType.PEN),
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFF2563EBL, 6f, 1f, com.savindu.slate.model.PenType.FOUNTAIN_PEN),
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFF8B5CF6L, 12f, 0.95f, com.savindu.slate.model.PenType.BRUSH),
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFF334155L, 7f, 0.9f, com.savindu.slate.model.PenType.PENCIL),
+            com.savindu.slate.model.ToolPreset(ToolType.PEN, 0xFFE11D48L, 16f, 1f, com.savindu.slate.model.PenType.MARKER)
+        )
+        repo.savePreferences(
+            SlateRepository.AppPreferences(
+                darkModeOverride = false,
+                favourites = favPresets,
+                activeFavouriteIndex = 2,
+                handDrawEnabled = false,
+                activePenType = com.savindu.slate.model.PenType.BRUSH
+            )
+        )
+        val loadedPrefs = repo.loadPreferences()
+        assertEquals(com.savindu.slate.model.PenType.BRUSH, loadedPrefs.activePenType)
+        allPenTypes.forEachIndexed { idx, expectedType ->
+            assertEquals(expectedType, loadedPrefs.favourites[idx].penType)
+        }
+
+        // 4. Verify Android Canvas rendering works for all 5 pen types and Pencil responds to pressure darkness
+        val scratchPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        val bmpLightPencil = Bitmap.createBitmap(160, 80, Bitmap.Config.ARGB_8888)
+        val bmpHardPencil = Bitmap.createBitmap(160, 80, Bitmap.Config.ARGB_8888)
+        val lightPencilStroke = StrokeItem(
+            id = "p_light",
+            tool = ToolType.PEN,
+            penType = com.savindu.slate.model.PenType.PENCIL,
+            colorArgb = 0xFF181C24L,
+            size = 12f,
+            opacity = 1f,
+            points = listOf(StrokePoint(20f, 40f, 0.15f), StrokePoint(80f, 40f, 0.15f), StrokePoint(140f, 40f, 0.15f))
+        )
+        val hardPencilStroke = lightPencilStroke.copy(
+            id = "p_hard",
+            points = listOf(StrokePoint(20f, 40f, 0.98f), StrokePoint(80f, 40f, 0.98f), StrokePoint(140f, 40f, 0.98f))
+        )
+        StrokeRenderer.drawAndroidStroke(
+            canvas = android.graphics.Canvas(bmpLightPencil),
+            stroke = lightPencilStroke,
+            isDarkCanvas = false,
+            paint = scratchPaint
+        )
+        StrokeRenderer.drawAndroidStroke(
+            canvas = android.graphics.Canvas(bmpHardPencil),
+            stroke = hardPencilStroke,
+            isDarkCanvas = false,
+            paint = scratchPaint
+        )
+
+        var lightAlphaSum = 0L
+        var hardAlphaSum = 0L
+        for (y in 0 until 80) {
+            for (x in 0 until 160) {
+                lightAlphaSum += Color.alpha(bmpLightPencil.getPixel(x, y))
+                hardAlphaSum += Color.alpha(bmpHardPencil.getPixel(x, y))
+            }
+        }
+        assertTrue("Pencil should render visible grain on light press", lightAlphaSum > 0L)
+        assertTrue("Harder pencil press should look darker than lighter press", hardAlphaSum > lightAlphaSum)
+
+        // Ensure all 5 strokes from the saved document render non-empty ink to bitmap
+        for (s in reloaded.strokes) {
+            val testBmp = Bitmap.createBitmap(260, 320, Bitmap.Config.ARGB_8888)
+            StrokeRenderer.drawAndroidStroke(
+                canvas = android.graphics.Canvas(testBmp),
+                stroke = s,
+                isDarkCanvas = false,
+                paint = scratchPaint
+            )
+            var inkPixels = 0
+            for (y in 0 until testBmp.height step 2) {
+                for (x in 0 until testBmp.width step 2) {
+                    if (Color.alpha(testBmp.getPixel(x, y)) > 0) inkPixels++
+                }
+            }
+            assertTrue("Expected visible ink for penType=${s.penType}", inkPixels > 0)
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 }
+

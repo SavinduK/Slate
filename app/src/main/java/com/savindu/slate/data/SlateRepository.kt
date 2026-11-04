@@ -10,6 +10,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.savindu.slate.model.DefaultFavourites
 import com.savindu.slate.model.PageTemplate
+import com.savindu.slate.model.PenType
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.ShapeKind
@@ -73,6 +74,7 @@ class SlateRepository(private val context: Context) {
         private const val FORMAT_VERSION_V3 = 3
         private const val FORMAT_VERSION_V4 = 4
         private const val FORMAT_VERSION_V5 = 5
+        private const val FORMAT_VERSION_V6 = 6
         private const val PREFS_MAGIC = 0x53505246 // "SPRF"
         private const val FOLDERS_MAGIC = 0x53464C44 // "SFLD"
         private const val FOLDERS_VERSION = 1
@@ -123,7 +125,7 @@ class SlateRepository(private val context: Context) {
 
         private fun writeDocumentStream(out: DataOutputStream, doc: SlateDocument) {
             out.writeInt(MAGIC)
-            out.writeInt(FORMAT_VERSION_V5)
+            out.writeInt(FORMAT_VERSION_V6)
             out.writeUTF(doc.id)
             out.writeUTF(doc.title)
             out.writeLong(doc.updatedAt)
@@ -213,12 +215,24 @@ class SlateRepository(private val context: Context) {
             // V5 Page Template Trailer: template name + CRDT LWW timestamp
             out.writeUTF(doc.pageTemplate.name)
             out.writeLong(doc.templateUpdatedAt)
+
+            // V6 PenType & Stroke Speed Trailer
+            for (s in doc.strokes) {
+                out.writeUTF(s.penType.name)
+                val hasSpeed = s.points.any { it.speed > 0.001f }
+                out.writeBoolean(hasSpeed)
+                if (hasSpeed) {
+                    for (p in s.points) {
+                        out.writeFloat(p.speed)
+                    }
+                }
+            }
         }
 
         private fun readDocumentStream(inp: DataInputStream): SlateDocument? {
             if (inp.readInt() != MAGIC) return null
             val formatVersion = inp.readInt()
-            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V5) return null
+            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V6) return null
 
             val docId = inp.readUTF()
             val title = inp.readUTF()
@@ -397,11 +411,36 @@ class SlateRepository(private val context: Context) {
                 }
             }
 
+            var finalStrokes = strokes
+            if (formatVersion >= FORMAT_VERSION_V6) {
+                try {
+                    val upgradedStrokes = ArrayList<StrokeItem>(strokes.size)
+                    for (s in strokes) {
+                        val ptName = inp.readUTF()
+                        val penType = try {
+                            PenType.valueOf(ptName)
+                        } catch (_: Exception) {
+                            PenType.PEN
+                        }
+                        val hasSpeed = inp.readBoolean()
+                        val upgradedPts = if (hasSpeed) {
+                            s.points.map { p -> p.copy(speed = inp.readFloat()) }
+                        } else {
+                            s.points
+                        }
+                        upgradedStrokes.add(s.copy(penType = penType, points = upgradedPts))
+                    }
+                    finalStrokes = upgradedStrokes
+                } catch (_: Exception) {
+                    finalStrokes = strokes
+                }
+            }
+
             return SlateDocument(
                 id = docId,
                 title = title,
                 updatedAt = updatedAt,
-                strokes = strokes,
+                strokes = finalStrokes,
                 texts = texts,
                 images = images,
                 shapes = shapes,
@@ -435,7 +474,8 @@ class SlateRepository(private val context: Context) {
         val zoomLocked: Boolean = false,
         val favouritesOnLeft: Boolean = false,
         val favouritesVerticalBias: Float = 0.5f,
-        val sPenHoldToErase: Boolean = true
+        val sPenHoldToErase: Boolean = true,
+        val activePenType: PenType = PenType.PEN
     )
 
     private fun resolveExistingSlateFileUnlocked(slateId: String): File? {
@@ -561,6 +601,31 @@ class SlateRepository(private val context: Context) {
                     } catch (_: Exception) {
                         true
                     }
+                    val activePenType = try {
+                        if (inp.available() > 0) {
+                            PenType.valueOf(inp.readUTF())
+                        } else {
+                            PenType.PEN
+                        }
+                    } catch (_: Exception) {
+                        PenType.PEN
+                    }
+                    // Optional per-favourite PenType trailer
+                    try {
+                        if (inp.available() > 0) {
+                            val favPenCount = inp.readInt().coerceIn(0, favs.size)
+                            for (i in 0 until favPenCount) {
+                                val pt = try {
+                                    PenType.valueOf(inp.readUTF())
+                                } catch (_: Exception) {
+                                    PenType.PEN
+                                }
+                                favs[i] = favs[i].copy(penType = pt)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+
                     val validFavs = if (rawCount in 0..12) favs else DefaultFavourites
                     val safeIdx = if (validFavs.isEmpty()) {
                         -1
@@ -577,7 +642,8 @@ class SlateRepository(private val context: Context) {
                         zoomLocked = zoomLocked,
                         favouritesOnLeft = favouritesOnLeft,
                         favouritesVerticalBias = favouritesVerticalBias,
-                        sPenHoldToErase = sPenHoldToErase
+                        sPenHoldToErase = sPenHoldToErase,
+                        activePenType = activePenType
                     )
                 }
             } catch (_: Exception) {
@@ -614,6 +680,11 @@ class SlateRepository(private val context: Context) {
                     out.writeBoolean(prefs.favouritesOnLeft)
                     out.writeFloat(prefs.favouritesVerticalBias.coerceIn(0f, 1f))
                     out.writeBoolean(prefs.sPenHoldToErase)
+                    out.writeUTF(prefs.activePenType.name)
+                    out.writeInt(prefs.favourites.size)
+                    for (f in prefs.favourites) {
+                        out.writeUTF(f.penType.name)
+                    }
                 }
                 tmp.renameTo(prefsFile)
             } catch (_: Exception) {

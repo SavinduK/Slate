@@ -9,6 +9,14 @@ enum class ToolType {
     PEN, ERASER, HIGHLIGHTER, TEXT, SHAPE, SELECT
 }
 
+enum class PenType {
+    PEN,
+    FOUNTAIN_PEN,
+    BRUSH,
+    PENCIL,
+    MARKER
+}
+
 enum class ShapeKind {
     RECTANGLE,
     ROUNDED_RECT,
@@ -60,7 +68,8 @@ data class DriveSyncUiState(
 data class StrokePoint(
     val x: Float,
     val y: Float,
-    val pressure: Float = 1f
+    val pressure: Float = 1f,
+    val speed: Float = 0f
 )
 
 @Immutable
@@ -71,7 +80,8 @@ data class StrokeItem(
     val size: Float,
     val opacity: Float,
     val points: List<StrokePoint>,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val penType: PenType = PenType.PEN
 ) {
     fun bounds(): Rect {
         if (points.isEmpty()) return Rect.Zero
@@ -79,7 +89,13 @@ data class StrokeItem(
         var minY = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
-        val pad = size * 0.75f + 4f
+        val widthMultiplier = when {
+            tool != ToolType.PEN -> 0.75f
+            penType == PenType.BRUSH -> 1.05f
+            penType == PenType.MARKER -> 0.90f
+            else -> 0.75f
+        }
+        val pad = size * widthMultiplier + 4f
         for (p in points) {
             if (p.x < minX) minX = p.x
             if (p.y < minY) minY = p.y
@@ -180,10 +196,13 @@ data class ToolPreset(
     val tool: ToolType, // PEN or HIGHLIGHTER
     val colorArgb: Long,
     val size: Float,
-    val opacity: Float
+    val opacity: Float,
+    val penType: PenType = PenType.PEN
 ) {
     fun matches(other: ToolPreset): Boolean {
+        val penTypeMatches = tool != ToolType.PEN || penType == other.penType
         return tool == other.tool &&
+            penTypeMatches &&
             (colorArgb and 0x00FFFFFFL) == (other.colorArgb and 0x00FFFFFFL) &&
             kotlin.math.abs(size - other.size) < 0.35f &&
             kotlin.math.abs(opacity - other.opacity) < 0.03f
@@ -294,7 +313,22 @@ val DefaultColorSwatches = listOf(
 )
 
 val DefaultFavourites = listOf(
-    ToolPreset(ToolType.PEN, 0xFF181C24L, 5f, 1.0f),
-    ToolPreset(ToolType.PEN, 0xFF2563EBL, 3.5f, 0.95f),
+    ToolPreset(ToolType.PEN, 0xFF181C24L, 5f, 1.0f, PenType.PEN),
+    ToolPreset(ToolType.PEN, 0xFF2563EBL, 3.5f, 0.95f, PenType.FOUNTAIN_PEN),
     ToolPreset(ToolType.HIGHLIGHTER, 0xFFF59E0BL, 24f, 0.40f)
 )
+
+/**
+ * Returns true when [title] is blank or matches the default placeholder name ("Untitled Slate" / "Untitled Slide")
+ * so starting a rename automatically clears it for immediate typing.
+ */
+fun isDefaultUntitledSlateTitle(title: String): Boolean {
+    val trimmed = title.trim()
+    return trimmed.isEmpty() ||
+        trimmed.equals("Untitled Slate", ignoreCase = true) ||
+        trimmed.equals("Untitled Slide", ignoreCase = true)
+}
+
+fun initialRenameDraftForTitle(title: String): String {
+    return if (isDefaultUntitledSlateTitle(title)) "" else title
+}

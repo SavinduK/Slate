@@ -169,4 +169,18 @@
     <string name="spen_hold_to_erase_sub">Hold button to erase</string>
     <string name="spen_status_on">On</string>
     <string name="spen_status_off">Off</string>
+
+    <!-- Rename Placeholder & Pen Types -->
+    <string name="rename_slate_placeholder">Slate name…</string>
+    <string name="pen_type_label">Pen style</string>
+    <string name="pen_type_pen">Pen</string>
+    <string name="pen_type_pen_desc">Even line that stays consistent whatever pressure you use. Best for everyday handwriting, notes, and diagrams.</string>
+    <string name="pen_type_fountain">Fountain pen</string>
+    <string name="pen_type_fountain_desc">Line thickness changes with pressure and speed, so strokes look like real ink. Good for neat, expressive handwriting.</string>
+    <string name="pen_type_brush">Brush</string>
+    <string name="pen_type_brush_desc">Soft, tapered strokes that get wider as you press harder. Suits lettering, sketching, and artistic notes.</string>
+    <string name="pen_type_pencil">Pencil</string>
+    <string name="pen_type_pencil_desc">Grainy, graphite-like texture. Lighter strokes look faded and harder presses look darker, so it works well for sketching and shading.</string>
+    <string name="pen_type_marker">Marker</string>
+    <string name="pen_type_marker_desc">Thick, bold, opaque line with a flat-tip feel. Use it for headings, underlining, and emphasis.</string>
 </resources>

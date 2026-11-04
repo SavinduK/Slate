@@ -87,8 +87,18 @@ class DriveSyncEngine private constructor(context: Context) {
         private var INSTANCE: DriveSyncEngine? = null
 
         fun getInstance(context: Context): DriveSyncEngine {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: DriveSyncEngine(context.applicationContext).also { INSTANCE = it }
+            val appCtx = context.applicationContext
+            val existing = INSTANCE
+            if (existing != null && existing.appContext.filesDir == appCtx.filesDir) {
+                return existing
+            }
+            return synchronized(this) {
+                val cur = INSTANCE
+                if (cur != null && cur.appContext.filesDir == appCtx.filesDir) {
+                    cur
+                } else {
+                    DriveSyncEngine(appCtx).also { INSTANCE = it }
+                }
             }
         }
     }

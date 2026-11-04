@@ -63,15 +63,20 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.savindu.slate.model.DefaultColorSwatches
 import com.savindu.slate.model.EraserMode
+import com.savindu.slate.model.PenType
 import com.savindu.slate.model.SelectionMode
 import com.savindu.slate.model.ShapeKind
+import com.savindu.slate.model.StrokeItem
+import com.savindu.slate.model.StrokePoint
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
+import com.savindu.slate.ui.canvas.StrokeRenderer.drawComposeStroke
 import com.savindu.slate.ui.components.GlassCapsule
 import com.savindu.slate.ui.components.GlassPillButton
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.liquidGlass
+import com.savindu.slate.ui.components.penTypeToIcon
 import com.savindu.slate.ui.theme.LocalSlatePalette
 import kotlin.math.roundToInt
 
@@ -123,9 +128,19 @@ fun LiquidPopoverContainer(
     }
 }
 
+@Composable
+private fun penTypeTitleRes(penType: PenType): Int = when (penType) {
+    PenType.PEN -> R.string.pen_type_pen
+    PenType.FOUNTAIN_PEN -> R.string.pen_type_fountain
+    PenType.BRUSH -> R.string.pen_type_brush
+    PenType.PENCIL -> R.string.pen_type_pencil
+    PenType.MARKER -> R.string.pen_type_marker
+}
+
 /**
  * Pen & Highlighter Liquid Glass Settings Popover:
- * - Live S-curve stroke preview (round cap for Pen, flat/chisel tip for Highlighter)
+ * - Live S-curve stroke preview rendered with the real StrokeRenderer engine
+ * - 5-icon Pen Type selector (when configuring Pen)
  * - Size slider
  * - Opacity slider
  * - Row of preset color dots + expandable custom HSV spectrum picker
@@ -133,10 +148,12 @@ fun LiquidPopoverContainer(
 @Composable
 fun BrushSettingsGlassPopover(
     isHighlighter: Boolean,
+    penType: PenType = PenType.PEN,
     colorArgb: Long,
     size: Float,
     opacity: Float,
     isAlreadyFavourite: Boolean = false,
+    onPenTypeChange: ((PenType) -> Unit)? = null,
     onColorChange: (Long) -> Unit,
     onSizeChange: (Float) -> Unit,
     onOpacityChange: (Float) -> Unit,
@@ -145,12 +162,15 @@ fun BrushSettingsGlassPopover(
     val palette = LocalSlatePalette.current
     var showCustomSpectrum by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Live Stroke Preview Capsule (pure glass tint, never gray)
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Live Stroke Preview Capsule using authentic StrokeRenderer engine
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(58.dp)
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.14f))
                 .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
@@ -159,34 +179,122 @@ fun BrushSettingsGlassPopover(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(46.dp)
                     .padding(horizontal = 22.dp)
             ) {
-                val path = Path().apply {
-                    moveTo(0f, this@Canvas.size.height * 0.68f)
-                    quadraticTo(
-                        this@Canvas.size.width * 0.30f,
-                        this@Canvas.size.height * 0.12f,
-                        this@Canvas.size.width * 0.54f,
-                        this@Canvas.size.height * 0.52f
-                    )
-                    quadraticTo(
-                        this@Canvas.size.width * 0.78f,
-                        this@Canvas.size.height * 0.88f,
-                        this@Canvas.size.width,
-                        this@Canvas.size.height * 0.28f
+                val w = this@Canvas.size.width
+                val h = this@Canvas.size.height
+                val sampleCount = 28
+                val samplePoints = ArrayList<StrokePoint>(sampleCount)
+                for (i in 0 until sampleCount) {
+                    val t = i.toFloat() / (sampleCount - 1).toFloat()
+                    // Smooth S-curve across two connected quadratic segments
+                    val pt = if (t <= 0.5f) {
+                        val u = t * 2f
+                        val inv = 1f - u
+                        Offset(
+                            x = inv * inv * 0f + 2f * inv * u * (w * 0.30f) + u * u * (w * 0.54f),
+                            y = inv * inv * (h * 0.68f) + 2f * inv * u * (h * 0.12f) + u * u * (h * 0.52f)
+                        )
+                    } else {
+                        val u = (t - 0.5f) * 2f
+                        val inv = 1f - u
+                        Offset(
+                            x = inv * inv * (w * 0.54f) + 2f * inv * u * (w * 0.78f) + u * u * w,
+                            y = inv * inv * (h * 0.52f) + 2f * inv * u * (h * 0.88f) + u * u * (h * 0.28f)
+                        )
+                    }
+                    // Natural stylus pressure arc (light entry -> firm swell -> light exit)
+                    val arch = kotlin.math.sin(t * Math.PI).toFloat()
+                    val simPressure = (0.22f + 0.76f * arch).coerceIn(0.15f, 1.0f)
+                    // Varied stroke speed (slower on curve inflection, brisk towards exit)
+                    val simSpeed = (0.35f + 1.65f * t * t).coerceIn(0.2f, 2.2f)
+                    samplePoints.add(
+                        StrokePoint(
+                            x = pt.x,
+                            y = pt.y,
+                            pressure = simPressure,
+                            speed = simSpeed
+                        )
                     )
                 }
-                val previewColor = Color(colorArgb.toInt()).copy(alpha = opacity.coerceIn(0.08f, 1f))
-                drawPath(
-                    path = path,
-                    color = previewColor,
-                    style = Stroke(
-                        width = size.coerceAtMost(34f),
-                        cap = if (isHighlighter) StrokeCap.Butt else StrokeCap.Round,
-                        join = if (isHighlighter) StrokeJoin.Bevel else StrokeJoin.Round
-                    )
+
+                val previewStroke = StrokeItem(
+                    id = "brush_popover_preview",
+                    tool = if (isHighlighter) ToolType.HIGHLIGHTER else ToolType.PEN,
+                    penType = penType,
+                    colorArgb = colorArgb,
+                    size = size.coerceAtMost(30f),
+                    opacity = opacity.coerceIn(0.08f, 1f),
+                    points = samplePoints
                 )
+                drawComposeStroke(previewStroke, isDarkCanvas = palette.isDark)
+            }
+        }
+
+        // Pen Type Selector (Pen, Fountain pen, Brush, Pencil, Marker) with icons & description
+        if (!isHighlighter && onPenTypeChange != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.pen_type_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary
+                    )
+                    Text(
+                        text = stringResource(penTypeTitleRes(penType)),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pen_type_selector_row"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PenType.entries.forEach { candidate ->
+                        val isSelected = candidate == penType
+                        val itemTitle = stringResource(penTypeTitleRes(candidate))
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) {
+                                        palette.glassBubbleActive
+                                    } else {
+                                        Color.White.copy(alpha = if (palette.isDark) 0.07f else 0.14f)
+                                    }
+                                )
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) {
+                                        Color.White.copy(alpha = 0.78f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.28f)
+                                    },
+                                    shape = CircleShape
+                                )
+                                .clickable { onPenTypeChange(candidate) }
+                                .testTag("pen_type_${candidate.name}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SlateVectorIcon(
+                                icon = penTypeToIcon(candidate),
+                                contentDescription = itemTitle,
+                                size = 23.dp,
+                                tint = if (isSelected) palette.textPrimary else palette.iconTint.copy(alpha = 0.78f)
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1125,45 +1233,181 @@ fun FavouritesVerticalGlassCapsule(
                                     cap = StrokeCap.Round
                                 )
                             } else {
-                                // Colored stylus pen icon (barrel + tapered nib + ink weight line)
-                                val barrelAndCone = Path().apply {
-                                    moveTo(w * 0.62f, h * 0.22f)
-                                    lineTo(w * 0.75f, h * 0.35f)
-                                    lineTo(w * 0.46f, h * 0.64f)
-                                    lineTo(w * 0.27f, h * 0.70f)
-                                    lineTo(w * 0.33f, h * 0.51f)
-                                    close()
-                                }
-                                drawPath(path = barrelAndCone, color = penColor)
-                                drawPath(
-                                    path = barrelAndCone,
-                                    color = casingStrokeColor,
-                                    style = Stroke(width = outlinePx, join = StrokeJoin.Round)
-                                )
-                                // Collar ring separating pen barrel from cone
-                                drawLine(
-                                    color = casingStrokeColor,
-                                    start = Offset(w * 0.34f, h * 0.50f),
-                                    end = Offset(w * 0.47f, h * 0.63f),
-                                    strokeWidth = outlinePx,
-                                    cap = StrokeCap.Round
-                                )
-                                // Specular highlight along colored pen barrel
-                                drawLine(
-                                    color = Color.White.copy(alpha = 0.52f),
-                                    start = Offset(w * 0.41f, h * 0.47f),
-                                    end = Offset(w * 0.61f, h * 0.27f),
-                                    strokeWidth = 1.05.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
-                                // Subtle ink-weight underline reflecting preset pen size
                                 val swatchWeight = ((preset.size / 30f).coerceIn(0.28f, 1f)) * 2.8.dp.toPx()
+                                when (preset.penType) {
+                                    PenType.FOUNTAIN_PEN -> {
+                                        val barrel = Path().apply {
+                                            moveTo(w * 0.61f, h * 0.21f)
+                                            lineTo(w * 0.75f, h * 0.35f)
+                                            lineTo(w * 0.55f, h * 0.55f)
+                                            lineTo(w * 0.41f, h * 0.41f)
+                                            close()
+                                        }
+                                        val nib = Path().apply {
+                                            moveTo(w * 0.41f, h * 0.41f)
+                                            lineTo(w * 0.55f, h * 0.55f)
+                                            lineTo(w * 0.49f, h * 0.66f)
+                                            lineTo(w * 0.26f, h * 0.71f)
+                                            lineTo(w * 0.31f, h * 0.48f)
+                                            close()
+                                        }
+                                        drawPath(path = barrel, color = penColor)
+                                        drawPath(path = nib, color = rawColor.copy(alpha = 0.92f))
+                                        drawPath(
+                                            path = barrel,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                        drawPath(
+                                            path = nib,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                        // Fountain nib slit + breather dot
+                                        drawLine(
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            start = Offset(w * 0.27f, h * 0.70f),
+                                            end = Offset(w * 0.40f, h * 0.57f),
+                                            strokeWidth = 1.0.dp.toPx(),
+                                            cap = StrokeCap.Round
+                                        )
+                                        drawCircle(
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            radius = 1.25.dp.toPx(),
+                                            center = Offset(w * 0.41f, h * 0.56f)
+                                        )
+                                    }
+
+                                    PenType.BRUSH -> {
+                                        val handle = Path().apply {
+                                            moveTo(w * 0.64f, h * 0.21f)
+                                            lineTo(w * 0.76f, h * 0.33f)
+                                            lineTo(w * 0.54f, h * 0.55f)
+                                            lineTo(w * 0.42f, h * 0.43f)
+                                            close()
+                                        }
+                                        val bristles = Path().apply {
+                                            moveTo(w * 0.42f, h * 0.43f)
+                                            quadraticTo(w * 0.30f, h * 0.51f, w * 0.25f, h * 0.71f)
+                                            quadraticTo(w * 0.45f, h * 0.67f, w * 0.54f, h * 0.55f)
+                                            close()
+                                        }
+                                        drawPath(path = handle, color = penColor.copy(alpha = 0.78f))
+                                        drawPath(path = bristles, color = rawColor.copy(alpha = 0.96f))
+                                        drawPath(
+                                            path = handle,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                        drawPath(
+                                            path = bristles,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                    }
+
+                                    PenType.PENCIL -> {
+                                        val body = Path().apply {
+                                            moveTo(w * 0.62f, h * 0.22f)
+                                            lineTo(w * 0.75f, h * 0.35f)
+                                            lineTo(w * 0.48f, h * 0.62f)
+                                            lineTo(w * 0.35f, h * 0.49f)
+                                            close()
+                                        }
+                                        val cone = Path().apply {
+                                            moveTo(w * 0.35f, h * 0.49f)
+                                            lineTo(w * 0.48f, h * 0.62f)
+                                            lineTo(w * 0.26f, h * 0.71f)
+                                            close()
+                                        }
+                                        drawPath(path = body, color = penColor)
+                                        drawPath(path = cone, color = Color.White.copy(alpha = 0.55f))
+                                        drawPath(
+                                            path = body,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                        drawPath(
+                                            path = cone,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                        // Colored graphite core tip
+                                        drawCircle(
+                                            color = rawColor.copy(alpha = 0.95f),
+                                            radius = 2.0.dp.toPx(),
+                                            center = Offset(w * 0.29f, h * 0.68f)
+                                        )
+                                    }
+
+                                    PenType.MARKER -> {
+                                        val barrel = Path().apply {
+                                            moveTo(w * 0.59f, h * 0.21f)
+                                            lineTo(w * 0.76f, h * 0.38f)
+                                            lineTo(w * 0.50f, h * 0.64f)
+                                            lineTo(w * 0.33f, h * 0.47f)
+                                            close()
+                                        }
+                                        val flatTip = Path().apply {
+                                            moveTo(w * 0.35f, h * 0.49f)
+                                            lineTo(w * 0.48f, h * 0.62f)
+                                            lineTo(w * 0.36f, h * 0.71f)
+                                            lineTo(w * 0.26f, h * 0.61f)
+                                            close()
+                                        }
+                                        drawPath(path = barrel, color = penColor)
+                                        drawPath(path = flatTip, color = rawColor.copy(alpha = 0.98f))
+                                        drawPath(
+                                            path = barrel,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                        drawPath(
+                                            path = flatTip,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                    }
+
+                                    PenType.PEN -> {
+                                        val barrelAndCone = Path().apply {
+                                            moveTo(w * 0.62f, h * 0.22f)
+                                            lineTo(w * 0.75f, h * 0.35f)
+                                            lineTo(w * 0.46f, h * 0.64f)
+                                            lineTo(w * 0.27f, h * 0.70f)
+                                            lineTo(w * 0.33f, h * 0.51f)
+                                            close()
+                                        }
+                                        drawPath(path = barrelAndCone, color = penColor)
+                                        drawPath(
+                                            path = barrelAndCone,
+                                            color = casingStrokeColor,
+                                            style = Stroke(width = outlinePx, join = StrokeJoin.Round)
+                                        )
+                                        drawLine(
+                                            color = casingStrokeColor,
+                                            start = Offset(w * 0.34f, h * 0.50f),
+                                            end = Offset(w * 0.47f, h * 0.63f),
+                                            strokeWidth = outlinePx,
+                                            cap = StrokeCap.Round
+                                        )
+                                        drawLine(
+                                            color = Color.White.copy(alpha = 0.52f),
+                                            start = Offset(w * 0.41f, h * 0.47f),
+                                            end = Offset(w * 0.61f, h * 0.27f),
+                                            strokeWidth = 1.05.dp.toPx(),
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                }
+
+                                // Subtle ink-weight underline reflecting preset pen size & cap style
                                 drawLine(
                                     color = rawColor.copy(alpha = inkAlpha.coerceAtLeast(0.75f)),
                                     start = Offset(w * 0.31f, h * 0.80f),
                                     end = Offset(w * 0.69f, h * 0.80f),
                                     strokeWidth = swatchWeight,
-                                    cap = StrokeCap.Round
+                                    cap = if (preset.penType == PenType.MARKER) StrokeCap.Butt else StrokeCap.Round
                                 )
                             }
                         }

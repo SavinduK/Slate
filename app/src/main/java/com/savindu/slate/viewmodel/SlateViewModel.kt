@@ -21,6 +21,7 @@ import com.savindu.slate.model.DefaultFavourites
 import com.savindu.slate.model.DriveSyncUiState
 import com.savindu.slate.model.EraserMode
 import com.savindu.slate.model.PageTemplate
+import com.savindu.slate.model.PenType
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.SelectionMode
 import com.savindu.slate.model.ShapeItem
@@ -34,6 +35,7 @@ import com.savindu.slate.model.TextBoxItem
 import com.savindu.slate.model.TextWorldLayout
 import com.savindu.slate.model.ToolPreset
 import com.savindu.slate.model.ToolType
+import com.savindu.slate.model.isDefaultUntitledSlateTitle
 import com.savindu.slate.sync.DriveRestClient
 import com.savindu.slate.sync.DriveSyncEngine
 import com.savindu.slate.ui.canvas.CanvasSelectionHelper
@@ -167,6 +169,7 @@ data class BoardUiState(
     val activePopover: ActivePopover = ActivePopover.NONE,
 
     // Pen settings
+    val penType: PenType = PenType.PEN,
     val penColor: Long = 0xFF181C24L,
     val penSize: Float = 5f,
     val penOpacity: Float = 1f,
@@ -253,7 +256,7 @@ data class BoardUiState(
 
     fun currentBrushPreset(): ToolPreset? {
         return when (activeTool) {
-            ToolType.PEN -> ToolPreset(ToolType.PEN, penColor, penSize, penOpacity)
+            ToolType.PEN -> ToolPreset(ToolType.PEN, penColor, penSize, penOpacity, penType)
             ToolType.HIGHLIGHTER -> ToolPreset(
                 ToolType.HIGHLIGHTER,
                 highlighterColor,
@@ -306,37 +309,45 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private var homeToastJob: Job? = null
 
     private var pendingPostAuthAction: (() -> Unit)? = null
+    @Volatile
+    private var prefsMutatedByUser = false
 
     init {
         viewModelScope.launch {
             val prefs = repository.loadPreferences()
-            val isDark = prefs.darkModeOverride ?: false
             val isSamsung = checkIsSamsungDevice()
-            _homeState.update {
-                it.copy(
-                    darkMode = isDark,
-                    handDrawEnabled = prefs.handDrawEnabled,
-                    isSamsungDevice = isSamsung,
-                    sPenHoldToErase = prefs.sPenHoldToErase
-                )
-            }
-            _boardState.update { state ->
-                val defaultInk = if (isDark) 0xFFF4F7FCL else 0xFF181C24L
-                state.copy(
-                    favourites = prefs.favourites,
-                    activeFavouriteIndex = prefs.activeFavouriteIndex,
-                    favouritesOnLeft = prefs.favouritesOnLeft,
-                    favouritesVerticalBias = prefs.favouritesVerticalBias,
-                    isSamsungDevice = isSamsung,
-                    sPenHoldToErase = prefs.sPenHoldToErase,
-                    fingerDraws = prefs.handDrawEnabled,
-                    lockHorizontalScroll = prefs.lockHorizontalScroll,
-                    lockVerticalScroll = prefs.lockVerticalScroll,
-                    zoomLocked = prefs.zoomLocked,
-                    penColor = defaultInk,
-                    textColor = defaultInk,
-                    shapeColor = defaultInk
-                )
+            if (!prefsMutatedByUser) {
+                val isDark = prefs.darkModeOverride ?: false
+                _homeState.update {
+                    it.copy(
+                        darkMode = isDark,
+                        handDrawEnabled = prefs.handDrawEnabled,
+                        isSamsungDevice = isSamsung,
+                        sPenHoldToErase = prefs.sPenHoldToErase
+                    )
+                }
+                _boardState.update { state ->
+                    val defaultInk = if (isDark) 0xFFF4F7FCL else 0xFF181C24L
+                    state.copy(
+                        penType = prefs.activePenType,
+                        favourites = prefs.favourites,
+                        activeFavouriteIndex = prefs.activeFavouriteIndex,
+                        favouritesOnLeft = prefs.favouritesOnLeft,
+                        favouritesVerticalBias = prefs.favouritesVerticalBias,
+                        isSamsungDevice = isSamsung,
+                        sPenHoldToErase = prefs.sPenHoldToErase,
+                        fingerDraws = prefs.handDrawEnabled,
+                        lockHorizontalScroll = prefs.lockHorizontalScroll,
+                        lockVerticalScroll = prefs.lockVerticalScroll,
+                        zoomLocked = prefs.zoomLocked,
+                        penColor = defaultInk,
+                        textColor = defaultInk,
+                        shapeColor = defaultInk
+                    )
+                }
+            } else {
+                _homeState.update { it.copy(isSamsungDevice = isSamsung) }
+                _boardState.update { it.copy(isSamsungDevice = isSamsung) }
             }
             refreshSlates()
         }
@@ -634,6 +645,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun persistPrefs() {
+        prefsMutatedByUser = true
         val b = _boardState.value
         val h = _homeState.value
         viewModelScope.launch {
@@ -648,7 +660,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     zoomLocked = b.zoomLocked,
                     favouritesOnLeft = b.favouritesOnLeft,
                     favouritesVerticalBias = b.favouritesVerticalBias,
-                    sPenHoldToErase = h.sPenHoldToErase
+                    sPenHoldToErase = h.sPenHoldToErase,
+                    activePenType = b.penType
                 )
             )
         }
@@ -1003,6 +1016,17 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Automatically clears default placeholder titles ("Untitled Slate" / "Untitled Slide")
+     * when the user begins renaming on the board so they can immediately type a new title.
+     */
+    fun beginTitleEdit() {
+        val current = _boardState.value
+        if (isDefaultUntitledSlateTitle(current.title)) {
+            _boardState.update { it.copy(title = "") }
+        }
+    }
+
     fun updateBoardTitle(newTitle: String) {
         openDocTitleUpdatedAt = System.currentTimeMillis()
         _boardState.update { it.copy(title = newTitle) }
@@ -1126,19 +1150,31 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updatePenSettings(color: Long? = null, size: Float? = null, opacity: Float? = null) {
+    fun updatePenSettings(
+        penType: PenType? = null,
+        color: Long? = null,
+        size: Float? = null,
+        opacity: Float? = null
+    ) {
+        var penTypeChanged = false
         _boardState.update { s ->
+            val nextType = penType ?: s.penType
+            penTypeChanged = nextType != s.penType
             val nextColor = color ?: s.penColor
             val nextSize = (size ?: s.penSize).coerceIn(1.5f, 42f)
             val nextOpacity = (opacity ?: s.penOpacity).coerceIn(0.1f, 1f)
-            val candidate = ToolPreset(ToolType.PEN, nextColor, nextSize, nextOpacity)
+            val candidate = ToolPreset(ToolType.PEN, nextColor, nextSize, nextOpacity, nextType)
             val matchedIdx = s.favourites.indexOfFirst { it.matches(candidate) }
             s.copy(
+                penType = nextType,
                 penColor = nextColor,
                 penSize = nextSize,
                 penOpacity = nextOpacity,
                 activeFavouriteIndex = matchedIdx
             )
+        }
+        if (penTypeChanged) {
+            persistPrefs()
         }
     }
 
@@ -1293,6 +1329,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 else -> state.copy(
                     activeTool = ToolType.PEN,
+                    penType = preset.penType,
                     penColor = preset.colorArgb,
                     penSize = preset.size,
                     penOpacity = preset.opacity,
@@ -1332,7 +1369,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 tool = ToolType.PEN,
                 colorArgb = s.penColor,
                 size = s.penSize,
-                opacity = s.penOpacity
+                opacity = s.penOpacity,
+                penType = s.penType
             )
         }
 
@@ -1396,7 +1434,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 tool = ToolType.PEN,
                 colorArgb = s.penColor,
                 size = s.penSize,
-                opacity = s.penOpacity
+                opacity = s.penOpacity,
+                penType = s.penType
             )
         }
         val updated = s.favourites.toMutableList().apply {
@@ -1617,7 +1656,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 size = s.penSize,
                 opacity = s.penOpacity,
                 points = points,
-                updatedAt = now
+                updatedAt = now,
+                penType = s.penType
             )
             ToolType.HIGHLIGHTER -> StrokeItem(
                 id = UUID.randomUUID().toString(),

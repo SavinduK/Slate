@@ -708,7 +708,8 @@ object CanvasSelectionHelper {
                         StrokePoint(
                             x = a.x + (b.x - a.x) * t,
                             y = a.y + (b.y - a.y) * t,
-                            pressure = a.pressure + (b.pressure - a.pressure) * t
+                            pressure = a.pressure + (b.pressure - a.pressure) * t,
+                            speed = a.speed + (b.speed - a.speed) * t
                         )
                     )
                 }
