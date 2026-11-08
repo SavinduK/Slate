@@ -44,7 +44,8 @@ class DriveRestClient(
         val mimeType: String,
         val modifiedTimeMs: Long,
         val sizeBytes: Long,
-        val trashed: Boolean
+        val trashed: Boolean,
+        val parents: List<String> = emptyList()
     )
 
     sealed class DriveException(message: String, cause: Throwable? = null) : Exception(message, cause) {
@@ -134,17 +135,81 @@ class DriveRestClient(
         createdId
     }
 
+    suspend fun getOrCreateSubfolder(
+        signedInEmail: String,
+        name: String,
+        parentFolderId: String
+    ): String = withContext(Dispatchers.IO) {
+        val escapedName = name.replace("'", "\\'")
+        val query = "mimeType='$FOLDER_MIME' and name='$escapedName' and '$parentFolderId' in parents and trashed=false"
+        val encodedQ = URLEncoder.encode(query, "UTF-8")
+        val searchUrl = "$DRIVE_API_BASE/files?spaces=drive&q=$encodedQ&pageSize=5&fields=files(id,name,trashed)"
+        val listResp = executeAuthorizedRequest(
+            signedInEmail = signedInEmail,
+            url = searchUrl,
+            method = "GET"
+        )
+        val files = JSONObject(listResp.bodyUtf8()).optJSONArray("files")
+        if (files != null && files.length() > 0) {
+            val firstId = files.getJSONObject(0).optString("id")
+            if (firstId.isNotBlank()) return@withContext firstId
+        }
+
+        val createMeta = JSONObject().apply {
+            put("name", name)
+            put("mimeType", FOLDER_MIME)
+            put("parents", JSONArray().put(parentFolderId))
+        }.toString().toByteArray(Charsets.UTF_8)
+
+        val createResp = executeAuthorizedRequest(
+            signedInEmail = signedInEmail,
+            url = "$DRIVE_API_BASE/files?fields=id",
+            method = "POST",
+            contentType = "application/json; charset=UTF-8",
+            body = createMeta
+        )
+        val createdId = JSONObject(createResp.bodyUtf8()).optString("id")
+        if (createdId.isBlank()) {
+            throw DriveException.ApiFailure(500, "Could not create folder '$name' in Google Drive")
+        }
+        createdId
+    }
+
+    suspend fun moveFile(
+        fileId: String,
+        signedInEmail: String,
+        oldParentId: String,
+        newParentId: String
+    ) = withContext(Dispatchers.IO) {
+        if (oldParentId == newParentId) return@withContext
+        val encAdd = URLEncoder.encode(newParentId, "UTF-8")
+        val encRem = URLEncoder.encode(oldParentId, "UTF-8")
+        try {
+            executeAuthorizedRequest(
+                signedInEmail = signedInEmail,
+                url = "$DRIVE_API_BASE/files/$fileId?addParents=$encAdd&removeParents=$encRem&fields=id,parents",
+                method = "PATCH",
+                contentType = "application/json; charset=UTF-8",
+                body = ByteArray(0)
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     suspend fun listAllFiles(
         signedInEmail: String,
-        slateFolderId: String
+        slateFolderId: String,
+        subfolderIds: Set<String> = emptySet()
     ): List<RemoteDriveFile> = withContext(Dispatchers.IO) {
         val results = ArrayList<RemoteDriveFile>()
         var pageToken: String? = null
 
-        val query = "'$slateFolderId' in parents and trashed = false"
+        val allFolderIds = (listOf(slateFolderId) + subfolderIds).filter { it.isNotBlank() }
+        val parentFilter = allFolderIds.joinToString(" or ") { "'$it' in parents" }
+        val query = "($parentFilter) and trashed = false"
         val encodedQ = URLEncoder.encode(query, "UTF-8")
         val fields = URLEncoder.encode(
-            "nextPageToken,files(id,name,mimeType,modifiedTime,size,trashed)",
+            "nextPageToken,files(id,name,mimeType,modifiedTime,size,trashed,parents)",
             "UTF-8"
         )
 
@@ -169,6 +234,8 @@ class DriveRestClient(
                 val id = item.optString("id", "")
                 val name = item.optString("name", "")
                 if (id.isBlank() || name.isBlank()) continue
+                val pArr = item.optJSONArray("parents")
+                val parentsList = if (pArr != null) (0 until pArr.length()).map { pArr.getString(it) } else emptyList()
                 results.add(
                     RemoteDriveFile(
                         id = id,
@@ -176,7 +243,8 @@ class DriveRestClient(
                         mimeType = item.optString("mimeType", "application/octet-stream"),
                         modifiedTimeMs = parseRfc3339Millis(item.optString("modifiedTime", "")),
                         sizeBytes = item.optLong("size", 0L),
-                        trashed = item.optBoolean("trashed", false)
+                        trashed = item.optBoolean("trashed", false),
+                        parents = parentsList
                     )
                 )
             }

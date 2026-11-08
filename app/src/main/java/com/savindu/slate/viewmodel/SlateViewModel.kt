@@ -78,6 +78,8 @@ data class HomeUiState(
     val isSamsungDevice: Boolean = SlateViewModel.checkIsSamsungDevice(),
     val sPenHoldToErase: Boolean = true,
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
+    val saveToExternalFolder: Boolean = false,
+    val externalFolderPath: String = "",
     val toastMessage: String? = null
 ) {
     val visibleFolders: List<SlateFolder>
@@ -237,6 +239,10 @@ data class BoardUiState(
     // Drive Sync state
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
 
+    // Pen auto-straighten & cloud backup toggles
+    val autoStraightenLines: Boolean = false,
+    val backupEnabled: Boolean = true,
+
     // Feedback indicators
     val showSavedBadge: Boolean = false,
     val toastMessage: String? = null,
@@ -323,7 +329,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         darkMode = isDark,
                         handDrawEnabled = prefs.handDrawEnabled,
                         isSamsungDevice = isSamsung,
-                        sPenHoldToErase = prefs.sPenHoldToErase
+                        sPenHoldToErase = prefs.sPenHoldToErase,
+                        saveToExternalFolder = prefs.saveToExternalFolder,
+                        externalFolderPath = repository.getExternalFolderPath()
                     )
                 }
                 _boardState.update { state ->
@@ -340,6 +348,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         lockHorizontalScroll = prefs.lockHorizontalScroll,
                         lockVerticalScroll = prefs.lockVerticalScroll,
                         zoomLocked = prefs.zoomLocked,
+                        autoStraightenLines = prefs.autoStraightenLines,
                         penColor = defaultInk,
                         textColor = defaultInk,
                         shapeColor = defaultInk
@@ -644,11 +653,20 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         persistPrefs()
     }
 
+    private var prefsSaveJob: kotlinx.coroutines.Job? = null
+
+    fun cancelPendingSavesForTest() {
+        prefsSaveJob?.cancel()
+        autoSaveJob?.cancel()
+        debouncedSaveJob?.cancel()
+    }
+
     private fun persistPrefs() {
         prefsMutatedByUser = true
         val b = _boardState.value
         val h = _homeState.value
-        viewModelScope.launch {
+        prefsSaveJob?.cancel()
+        prefsSaveJob = viewModelScope.launch {
             repository.savePreferences(
                 SlateRepository.AppPreferences(
                     darkModeOverride = h.darkMode,
@@ -661,11 +679,67 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     favouritesOnLeft = b.favouritesOnLeft,
                     favouritesVerticalBias = b.favouritesVerticalBias,
                     sPenHoldToErase = h.sPenHoldToErase,
-                    activePenType = b.penType
+                    activePenType = b.penType,
+                    saveToExternalFolder = h.saveToExternalFolder,
+                    autoStraightenLines = b.autoStraightenLines
                 )
             )
         }
     }
+
+    fun toggleAutoStraighten() {
+        val next = !_boardState.value.autoStraightenLines
+        _boardState.update { it.copy(autoStraightenLines = next) }
+        persistPrefs()
+        showToast(if (next) "Auto-straighten lines on" else "Auto-straighten lines off")
+    }
+
+    fun toggleCurrentSlateBackup() {
+        val currentId = _boardState.value.slateId
+        if (currentId.isBlank()) return
+        val next = !_boardState.value.backupEnabled
+        _boardState.update { it.copy(backupEnabled = next) }
+        viewModelScope.launch {
+            repository.setSlateBackupEnabled(currentId, next)
+            isDirty = true
+            scheduleDebouncedSave()
+            refreshSlates()
+        }
+        showToast(if (next) "Drive backup enabled for this slate" else "Drive backup disabled for this slate")
+    }
+
+    fun toggleSlateBackup(slateId: String) {
+        val current = repository.isSlateBackupEnabled(slateId)
+        val next = !current
+        viewModelScope.launch {
+            repository.setSlateBackupEnabled(slateId, next)
+            if (_boardState.value.slateId == slateId) {
+                _boardState.update { it.copy(backupEnabled = next) }
+            }
+            refreshSlates()
+        }
+        showHomeToast(if (next) "Drive backup turned on" else "Drive backup turned off")
+    }
+
+    fun toggleSaveToExternalFolder(context: Context) {
+        val next = !_homeState.value.saveToExternalFolder
+        _homeState.update {
+            it.copy(
+                saveToExternalFolder = next,
+                externalFolderPath = repository.getExternalFolderPath()
+            )
+        }
+        persistPrefs()
+        if (next) {
+            viewModelScope.launch {
+                repository.syncAllSlatesToExternalFolder()
+                showHomeToast("Slates mirrored to external storage")
+            }
+        } else {
+            showHomeToast("External folder storage disabled")
+        }
+    }
+
 
     // --- Folder Explorer & Slate Lifecycle ---
 
@@ -881,7 +955,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     canRedo = false,
                     penColor = if (prev.penColor == 0xFF181C24L || prev.penColor == 0xFFF4F7FCL) defaultInk else prev.penColor,
                     textColor = if (prev.textColor == 0xFF181C24L || prev.textColor == 0xFFF4F7FCL) defaultInk else prev.textColor,
-                    shapeColor = if (prev.shapeColor == 0xFF181C24L || prev.shapeColor == 0xFFF4F7FCL) defaultInk else prev.shapeColor
+                    shapeColor = if (prev.shapeColor == 0xFF181C24L || prev.shapeColor == 0xFFF4F7FCL) defaultInk else prev.shapeColor,
+                    backupEnabled = doc.backupEnabled
                 )
             }
             startAutoSaveLoop()
@@ -1648,6 +1723,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val s = _boardState.value
         val now = System.currentTimeMillis()
         val effectiveTool = if (forceEraser) ToolType.ERASER else s.activeTool
+        val effectivePoints = if (effectiveTool == ToolType.PEN && s.autoStraightenLines && !forceEraser) {
+            com.savindu.slate.model.straightenStrokePoints(points)
+        } else {
+            points
+        }
         val stroke = when (effectiveTool) {
             ToolType.PEN -> StrokeItem(
                 id = UUID.randomUUID().toString(),
@@ -1655,7 +1735,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 colorArgb = s.penColor,
                 size = s.penSize,
                 opacity = s.penOpacity,
-                points = points,
+                points = effectivePoints,
                 updatedAt = now,
                 penType = s.penType
             )
@@ -2732,7 +2812,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             folderId = openDocFolderId,
             folderUpdatedAt = openDocFolderUpdatedAt,
             pageTemplate = s.pageTemplate,
-            templateUpdatedAt = openDocTemplateUpdatedAt
+            templateUpdatedAt = openDocTemplateUpdatedAt,
+            backupEnabled = s.backupEnabled
         )
     }
 

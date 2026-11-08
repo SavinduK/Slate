@@ -78,6 +78,7 @@ class DriveSyncEngine private constructor(context: Context) {
 
     companion object {
         private const val TOMBSTONE_MANIFEST_NAME = "slate_tombstones.json"
+        private const val FOLDERS_MANIFEST_NAME = "slate_folders_manifest.json"
         private const val SLATE_MIME = "application/octet-stream"
         private const val PNG_MIME = "image/png"
         private const val WEBP_MIME = "image/webp"
@@ -484,6 +485,7 @@ class DriveSyncEngine private constructor(context: Context) {
             val remoteFiles = restClient.listAllFiles(activeEmail, folderId)
 
             var remoteTombstoneFile: DriveRestClient.RemoteDriveFile? = null
+            var remoteFoldersFile: DriveRestClient.RemoteDriveFile? = null
             val remoteSlateFiles = LinkedHashMap<String, DriveRestClient.RemoteDriveFile>()
             val remoteThumbFiles = LinkedHashMap<String, DriveRestClient.RemoteDriveFile>()
             val remoteImageFiles = LinkedHashMap<String, DriveRestClient.RemoteDriveFile>()
@@ -493,6 +495,12 @@ class DriveSyncEngine private constructor(context: Context) {
                     rf.name == TOMBSTONE_MANIFEST_NAME -> {
                         if (remoteTombstoneFile == null || rf.modifiedTimeMs > remoteTombstoneFile!!.modifiedTimeMs) {
                             remoteTombstoneFile = rf
+                        }
+                    }
+
+                    rf.name == FOLDERS_MANIFEST_NAME -> {
+                        if (remoteFoldersFile == null || rf.modifiedTimeMs > remoteFoldersFile!!.modifiedTimeMs) {
+                            remoteFoldersFile = rf
                         }
                     }
 
@@ -570,6 +578,39 @@ class DriveSyncEngine private constructor(context: Context) {
                 }
             }
 
+            var anyLocalListMutated = false
+
+            // 4c. Reconcile folders manifest across devices and ensure Google Drive subfolders exist
+            var (localFolders, localAssignments) = repository.getFoldersIndexState()
+            if (remoteFoldersFile != null) {
+                val remoteFoldersData = downloadFoldersManifest(remoteFoldersFile.id, activeEmail)
+                if (remoteFoldersData != null && (localFolders.isEmpty() || remoteFoldersFile.modifiedTimeMs > (state.lastSyncedAt + 1000L))) {
+                    repository.importFoldersIndexFromSync(remoteFoldersData.first, remoteFoldersData.second)
+                    val refreshed = repository.getFoldersIndexState()
+                    localFolders = refreshed.first
+                    localAssignments = refreshed.second
+                    anyLocalListMutated = true
+                }
+            }
+            if (localFolders.isNotEmpty()) {
+                uploadFoldersManifest(
+                    data = Pair(localFolders, localAssignments),
+                    existingFileId = remoteFoldersFile?.id,
+                    email = activeEmail,
+                    folderId = folderId
+                )
+            }
+
+            val folderDriveIdMap = HashMap<String, String>()
+            for (f in localFolders) {
+                val parentDriveId = f.parentId?.let { folderDriveIdMap[it] } ?: folderId
+                try {
+                    val subId = restClient.getOrCreateSubfolder(activeEmail, f.name, parentDriveId)
+                    folderDriveIdMap[f.id] = subId
+                } catch (_: Exception) {
+                }
+            }
+
             val allSlateIds = LinkedHashSet<String>().apply {
                 addAll(localIds)
                 addAll(remoteSlateFiles.keys)
@@ -577,7 +618,6 @@ class DriveSyncEngine private constructor(context: Context) {
             }
 
             val updatedRecords = LinkedHashMap<String, SyncMetadataStore.SlateSyncRecord>(state.records)
-            var anyLocalListMutated = false
 
             for (slateId in allSlateIds) {
                 val remoteFile = remoteSlateFiles[slateId]
@@ -585,6 +625,35 @@ class DriveSyncEngine private constructor(context: Context) {
                 val prevRecord = updatedRecords[slateId]
                 val localDoc = repository.loadSlate(slateId)
                 val deletedAt = mergedDeletedSlates[slateId]
+
+                // Honor per-slate cloud backup toggle: skip if user disabled backup for this slate
+                if (localDoc != null && !localDoc.backupEnabled) {
+                    if (prevRecord != null) {
+                        updatedRecords[slateId] = prevRecord.copy(dirtyOffline = false)
+                    }
+                    continue
+                }
+
+                val targetParentId = if (!localDoc?.folderId.isNullOrBlank()) {
+                    folderDriveIdMap[localDoc!!.folderId] ?: folderId
+                } else {
+                    folderId
+                }
+
+                val oldParent = remoteFile?.parents?.firstOrNull()
+                if (remoteFile != null && oldParent != null &&
+                    !remoteFile.parents.contains(targetParentId) && prevRecord?.isSharedExternal != true
+                ) {
+                    try {
+                        restClient.moveFile(
+                            fileId = remoteFile.id,
+                            signedInEmail = activeEmail,
+                            oldParentId = oldParent,
+                            newParentId = targetParentId
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
 
                 // Check cross-device deletion tombstone first
                 if (deletedAt != null) {
@@ -653,13 +722,13 @@ class DriveSyncEngine private constructor(context: Context) {
                         mimeType = SLATE_MIME,
                         existingFileId = null,
                         signedInEmail = activeEmail,
-                        parentFolderId = folderId
+                        parentFolderId = targetParentId
                     )
                     val uploadedThumb = uploadThumbnailIfExists(
                         slateId = slateId,
                         existingThumbId = remoteThumb?.id,
                         email = activeEmail,
-                        folderId = folderId
+                        folderId = targetParentId
                     )
                     updatedRecords[slateId] = SyncMetadataStore.SlateSyncRecord(
                         slateId = slateId,
@@ -752,7 +821,7 @@ class DriveSyncEngine private constructor(context: Context) {
                                 mimeType = SLATE_MIME,
                                 existingFileId = remoteFile.id,
                                 signedInEmail = activeEmail,
-                                parentFolderId = folderId,
+                                parentFolderId = targetParentId,
                                 allowRecreateOnFailure = !isExtShared
                             )
                             val uploadedThumb = if (!isExtShared) {
@@ -760,7 +829,7 @@ class DriveSyncEngine private constructor(context: Context) {
                                     slateId = slateId,
                                     existingThumbId = remoteThumb?.id ?: prevRecord?.thumbDriveFileId,
                                     email = activeEmail,
-                                    folderId = folderId
+                                    folderId = targetParentId
                                 )
                             } else {
                                 null
@@ -846,7 +915,7 @@ class DriveSyncEngine private constructor(context: Context) {
                                         mimeType = SLATE_MIME,
                                         existingFileId = remoteFile.id,
                                         signedInEmail = activeEmail,
-                                        parentFolderId = folderId,
+                                        parentFolderId = targetParentId,
                                         allowRecreateOnFailure = !isExtShared
                                     )
                                 } else {
@@ -857,7 +926,7 @@ class DriveSyncEngine private constructor(context: Context) {
                                         slateId = slateId,
                                         existingThumbId = remoteThumb?.id ?: prevRecord?.thumbDriveFileId,
                                         email = activeEmail,
-                                        folderId = folderId
+                                        folderId = targetParentId
                                     )
                                 } else {
                                     null
@@ -1252,6 +1321,84 @@ class DriveSyncEngine private constructor(context: Context) {
             parentFolderId = folderId
         )
     }
+
+    private suspend fun uploadFoldersManifest(
+        data: Pair<List<com.savindu.slate.model.SlateFolder>, Map<String, String>>,
+        existingFileId: String?,
+        email: String,
+        folderId: String
+    ): DriveRestClient.RemoteDriveFile {
+        val foldersArr = org.json.JSONArray()
+        for (f in data.first) {
+            val o = JSONObject()
+                .put("id", f.id)
+                .put("name", f.name)
+                .put("parentId", f.parentId ?: JSONObject.NULL)
+                .put("createdAt", f.createdAt)
+            foldersArr.put(o)
+        }
+        val assignArr = org.json.JSONArray()
+        for ((sId, fId) in data.second) {
+            val o = JSONObject()
+                .put("slateId", sId)
+                .put("folderId", fId)
+            assignArr.put(o)
+        }
+        val payload = JSONObject()
+            .put("version", 1)
+            .put("updatedAt", System.currentTimeMillis())
+            .put("folders", foldersArr)
+            .put("assignments", assignArr)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+
+        return restClient.uploadBytes(
+            bytes = payload,
+            remoteName = FOLDERS_MANIFEST_NAME,
+            mimeType = JSON_MIME,
+            existingFileId = existingFileId,
+            signedInEmail = email,
+            parentFolderId = folderId
+        )
+    }
+
+    private suspend fun downloadFoldersManifest(
+        fileId: String,
+        email: String
+    ): Pair<List<com.savindu.slate.model.SlateFolder>, Map<String, String>>? {
+        return try {
+            val bytes = restClient.downloadFileBytes(fileId, email)
+            val root = JSONObject(bytes.toString(Charsets.UTF_8))
+            val foldersArr = root.optJSONArray("folders") ?: org.json.JSONArray()
+            val folders = ArrayList<com.savindu.slate.model.SlateFolder>(foldersArr.length())
+            for (i in 0 until foldersArr.length()) {
+                val obj = foldersArr.getJSONObject(i)
+                val parentId = if (obj.isNull("parentId")) null else obj.optString("parentId").takeIf { it.isNotBlank() }
+                folders.add(
+                    com.savindu.slate.model.SlateFolder(
+                        id = obj.getString("id"),
+                        name = obj.getString("name"),
+                        parentId = parentId,
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                )
+            }
+            val assignArr = root.optJSONArray("assignments") ?: org.json.JSONArray()
+            val assignments = LinkedHashMap<String, String>()
+            for (i in 0 until assignArr.length()) {
+                val obj = assignArr.getJSONObject(i)
+                val sId = obj.optString("slateId")
+                val fId = obj.optString("folderId")
+                if (sId.isNotBlank() && fId.isNotBlank()) {
+                    assignments[sId] = fId
+                }
+            }
+            Pair(folders, assignments)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
 
     private fun handleDriveException(
         err: DriveRestClient.DriveException,

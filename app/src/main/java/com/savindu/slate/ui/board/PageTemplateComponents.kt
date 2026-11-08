@@ -547,11 +547,13 @@ fun BoardSettingsGlassPopover(
     currentTemplate: PageTemplate,
     lockHorizontalScroll: Boolean,
     lockVerticalScroll: Boolean,
+    backupEnabled: Boolean = true,
     onNewNoteClick: () -> Unit,
     onShareClick: () -> Unit,
     onOpenTemplatesClick: () -> Unit,
     onToggleHorizontalLock: () -> Unit,
-    onToggleVerticalLock: () -> Unit
+    onToggleVerticalLock: () -> Unit,
+    onToggleBackup: (() -> Unit)? = null
 ) {
     val palette = LocalSlatePalette.current
 
@@ -626,6 +628,17 @@ fun BoardSettingsGlassPopover(
             testTag = "settings_lock_vertical_scroll",
             onToggle = onToggleVerticalLock
         )
+
+        // 6. Per-slate Google Drive Backup Toggle
+        if (onToggleBackup != null) {
+            ScrollLockToggleRow(
+                icon = if (backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
+                label = stringResource(R.string.slate_backup_title),
+                locked = backupEnabled,
+                testTag = "settings_slate_backup_toggle",
+                onToggle = onToggleBackup
+            )
+        }
     }
 }
 

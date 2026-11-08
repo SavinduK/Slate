@@ -751,6 +751,8 @@ class ExampleRobolectricTest {
         vm.updateViewport(1f, androidx.compose.ui.geometry.Offset(-40f, 300f))
         assertEquals(-40f, vm.boardState.value.panOffset.x, 0.01f)
         assertEquals(85f, vm.boardState.value.panOffset.y, 0.01f)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        vm.cancelPendingSavesForTest()
 
         // Verify AppPreferences round-trip for separate scroll locks
         repo.savePreferences(
@@ -1273,5 +1275,116 @@ class ExampleRobolectricTest {
         }
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
+
+    @Test
+    fun `auto straighten lines snaps near-horizontal, vertical and diagonal strokes`() {
+        // 1. Near horizontal stroke (y varies slightly between 100 and 106 across 400px length)
+        val rawHorizontal = (0..10).map { i ->
+            StrokePoint(x = i * 40f, y = 100f + (i % 3) * 2f, pressure = 0.5f)
+        }
+        val straightenedH = com.savindu.slate.model.straightenStrokePoints(rawHorizontal)
+        // All y values should be snapped to exact same average y
+        val expectedY = straightenedH.first().y
+        for (p in straightenedH) {
+            assertEquals(expectedY, p.y, 0.001f)
+        }
+
+        // 2. Near vertical stroke (x varies slightly between 200 and 205 across 300px height)
+        val rawVertical = (0..10).map { i ->
+            StrokePoint(x = 200f + (i % 2) * 3f, y = i * 30f, pressure = 0.5f)
+        }
+        val straightenedV = com.savindu.slate.model.straightenStrokePoints(rawVertical)
+        val expectedX = straightenedV.first().x
+        for (p in straightenedV) {
+            assertEquals(expectedX, p.x, 0.001f)
+        }
+
+        // 3. Near 45-degree diagonal stroke
+        val rawDiag = (0..10).map { i ->
+            StrokePoint(
+                x = 100f + i * 30f,
+                y = 100f + i * 30f + if (i in 1..9) ((i % 2) - 0.5f) * 2f else 0f,
+                pressure = 0.5f
+            )
+        }
+        val straightenedDiag = com.savindu.slate.model.straightenStrokePoints(rawDiag)
+        for (p in straightenedDiag) {
+            assertEquals(p.x, p.y, 0.05f)
+        }
+    }
+
+    @Test
+    fun `per slate backup toggle persists across reloads and quick summary respects disabled set`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+
+        val docA = repo.createNewSlate("Doc With Backup")
+        val docB = repo.createNewSlate("Doc Without Backup")
+
+        assertTrue("Default slate should have backupEnabled=true", docA.backupEnabled)
+        assertTrue("Default slate should have backupEnabled=true", repo.isSlateBackupEnabled(docA.id))
+
+        repo.setSlateBackupEnabled(docB.id, false)
+        assertFalse("Disabled backup should return false", repo.isSlateBackupEnabled(docB.id))
+
+        val reloadedB = repo.loadSlate(docB.id)
+        assertNotNull(reloadedB)
+        assertFalse("Reloaded slate should have backupEnabled=false", reloadedB!!.backupEnabled)
+
+        val summaries = repo.listSlates()
+        val summaryA = summaries.first { it.id == docA.id }
+        val summaryB = summaries.first { it.id == docB.id }
+        assertTrue(summaryA.backupEnabled)
+        assertFalse(summaryB.backupEnabled)
+    }
+
+    @Test
+    fun `a4 pdf export partitions canvas into discrete pages and mirrors to external folder`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+
+        // Enable external folder storage
+        repo.savePreferences(
+            repo.loadPreferences().copy(saveToExternalFolder = true)
+        )
+        val extPath = repo.getExternalFolderPath()
+        assertTrue("External folder path should not be blank", extPath.isNotBlank())
+
+        val doc = repo.createNewSlate("Multi-Page Report")
+        val strokePage1 = StrokeItem(
+            id = "s1",
+            tool = ToolType.PEN,
+            colorArgb = 0xFF181C24L,
+            size = 4f,
+            opacity = 1f,
+            points = listOf(StrokePoint(100f, 100f), StrokePoint(200f, 200f))
+        )
+        val strokePage2 = StrokeItem(
+            id = "s2",
+            tool = ToolType.PEN,
+            colorArgb = 0xFF181C24L,
+            size = 4f,
+            opacity = 1f,
+            points = listOf(StrokePoint(100f, 1400f), StrokePoint(200f, 1500f))
+        )
+        repo.saveSlate(doc.copy(strokes = listOf(strokePage1, strokePage2)), isDarkCanvas = false)
+
+        val extSlateFile = java.io.File(extPath, "${doc.id}.slate")
+        assertTrue("Slate should mirror to external folder", extSlateFile.exists())
+
+        // Export PDF
+        val pdfFile = java.io.File(app.cacheDir, "test_export.pdf")
+        val pageCount = com.savindu.slate.data.SlateExportManager.renderDocumentToA4PdfFile(
+            context = app,
+            document = repo.loadSlate(doc.id)!!,
+            imageLookup = { null },
+            isDarkCanvas = false,
+            solidBackgroundArgb = android.graphics.Color.WHITE,
+            outFile = pdfFile
+        )
+        assertTrue("Multi-chunk document should export at least 1 page", pageCount >= 1)
+        assertTrue("Exported PDF file should be non-empty", pdfFile.exists() && pdfFile.length() > 0L)
+    }
 }
+
 

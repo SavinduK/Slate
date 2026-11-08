@@ -153,10 +153,12 @@ fun BrushSettingsGlassPopover(
     size: Float,
     opacity: Float,
     isAlreadyFavourite: Boolean = false,
+    autoStraightenLines: Boolean = false,
     onPenTypeChange: ((PenType) -> Unit)? = null,
     onColorChange: (Long) -> Unit,
     onSizeChange: (Float) -> Unit,
     onOpacityChange: (Float) -> Unit,
+    onToggleAutoStraighten: (() -> Unit)? = null,
     onToggleFavourite: (() -> Unit)? = null
 ) {
     val palette = LocalSlatePalette.current
@@ -294,6 +296,76 @@ fun BrushSettingsGlassPopover(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        if (!isHighlighter && onToggleAutoStraighten != null) {
+            val accentBlue = if (palette.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        if (autoStraightenLines) {
+                            accentBlue.copy(alpha = if (palette.isDark) 0.18f else 0.13f)
+                        } else {
+                            Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.20f)
+                        }
+                    )
+                    .border(
+                        width = if (autoStraightenLines) 1.3.dp else 1.dp,
+                        color = if (autoStraightenLines) {
+                            accentBlue.copy(alpha = 0.65f)
+                        } else {
+                            Color.White.copy(alpha = if (palette.isDark) 0.20f else 0.42f)
+                        },
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    .clickable { onToggleAutoStraighten() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("auto_straighten_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f, fill = false),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SlateVectorIcon(
+                        icon = SlateIconType.RULER_STRAIGHT,
+                        contentDescription = stringResource(R.string.auto_straighten_lines),
+                        size = 18.dp,
+                        tint = if (autoStraightenLines) accentBlue else palette.iconTint
+                    )
+                    Text(
+                        text = stringResource(R.string.auto_straighten_lines),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.textPrimary
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (autoStraightenLines) {
+                                accentBlue.copy(alpha = if (palette.isDark) 0.35f else 0.20f)
+                            } else {
+                                Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.22f)
+                            }
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (autoStraightenLines) "ON" else "OFF",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (autoStraightenLines) accentBlue else palette.textSecondary
+                    )
                 }
             }
         }

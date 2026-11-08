@@ -161,7 +161,8 @@ import kotlin.math.roundToInt
 @Immutable
 private data class CanvasPastePrompt(
     val screenPos: Offset,
-    val worldPos: Offset
+    val worldPos: Offset,
+    val isFinger: Boolean = true
 )
 
 internal fun isStylusHoldEraseActive(
@@ -552,7 +553,8 @@ fun BoardScreen(
                                             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                                             canvasPastePrompt = CanvasPastePrompt(
                                                 screenPos = startScreenPos,
-                                                worldPos = startWorld
+                                                worldPos = startWorld,
+                                                isFinger = firstDown.type == PointerType.Touch
                                             )
                                         } else {
                                             longPressEligible = false
@@ -1293,7 +1295,7 @@ fun BoardScreen(
                     CanvasHoldPasteGlassPopup(
                         prompt = activePastePrompt,
                         viewportSize = viewportSize,
-                        showCopy = uiState.hasCopyableSelection,
+                        showCopy = uiState.hasCopyableSelection && activePastePrompt.isFinger,
                         onCopy = {
                             canvasPastePrompt = null
                             viewModel.copyCurrentSelection(context, copiedMsg)
@@ -1496,10 +1498,12 @@ fun BoardScreen(
                             size = uiState.penSize,
                             opacity = uiState.penOpacity,
                             isAlreadyFavourite = penPresetFavIdx >= 0,
+                            autoStraightenLines = uiState.autoStraightenLines,
                             onPenTypeChange = { viewModel.updatePenSettings(penType = it) },
                             onColorChange = { viewModel.updatePenSettings(color = it) },
                             onSizeChange = { viewModel.updatePenSettings(size = it) },
                             onOpacityChange = { viewModel.updatePenSettings(opacity = it) },
+                            onToggleAutoStraighten = { viewModel.toggleAutoStraighten() },
                             onToggleFavourite = {
                                 viewModel.addCurrentPenToFavourites(
                                     addedMessage = favAddedMsg,
@@ -1623,6 +1627,7 @@ fun BoardScreen(
                             currentTemplate = uiState.pageTemplate,
                             lockHorizontalScroll = uiState.lockHorizontalScroll,
                             lockVerticalScroll = uiState.lockVerticalScroll,
+                            backupEnabled = uiState.backupEnabled,
                             onNewNoteClick = {
                                 viewModel.dismissPopoversAndSelections()
                                 viewModel.createAndOpenSlate { newId ->
@@ -1636,7 +1641,8 @@ fun BoardScreen(
                                 viewModel.togglePopover(ActivePopover.TEMPLATE_MENU)
                             },
                             onToggleHorizontalLock = viewModel::toggleHorizontalScrollLock,
-                            onToggleVerticalLock = viewModel::toggleVerticalScrollLock
+                            onToggleVerticalLock = viewModel::toggleVerticalScrollLock,
+                            onToggleBackup = viewModel::toggleCurrentSlateBackup
                         )
                     }
 

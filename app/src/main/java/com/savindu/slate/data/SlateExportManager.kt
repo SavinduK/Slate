@@ -146,46 +146,71 @@ object SlateExportManager {
     }
 
     /**
-     * Computes vertical A4 world-space page slices (`Rect`) covering all content in [document].
+     * Computes standard A4 world-space page slices (`Rect`) covering content in [document].
+     * First splits the canvas into discrete standard A4 chunks, filtering to chunks that contain
+     * actual content and ordering them naturally.
      */
     fun computeA4PageWorldRects(document: SlateDocument): List<Rect> {
         val rawBounds = document.contentBounds()
+        val defaultH = DEFAULT_A4_WORLD_WIDTH * A4_ASPECT_H_OVER_W
         if (rawBounds == null) {
-            val defaultH = DEFAULT_A4_WORLD_WIDTH * A4_ASPECT_H_OVER_W
             return listOf(Rect(0f, 0f, DEFAULT_A4_WORLD_WIDTH, defaultH))
         }
 
-        val fitsStandardPortraitWidth = rawBounds.left >= -24f &&
-            rawBounds.right <= (DEFAULT_A4_WORLD_WIDTH + 24f)
+        val fitsStandardPortraitWidth = rawBounds.left >= -36f &&
+            rawBounds.right <= (DEFAULT_A4_WORLD_WIDTH + 36f)
 
-        val leftWorld: Float
-        val widthWorld: Float
         if (fitsStandardPortraitWidth) {
-            leftWorld = 0f
-            widthWorld = DEFAULT_A4_WORLD_WIDTH
-        } else {
-            leftWorld = rawBounds.left - PAGE_MARGIN_WORLD
-            widthWorld = max(DEFAULT_A4_WORLD_WIDTH, rawBounds.width + PAGE_MARGIN_WORLD * 2f)
+            val startTopWorld = if (rawBounds.top >= -24f && rawBounds.top < defaultH) {
+                0f
+            } else {
+                kotlin.math.floor(rawBounds.top / defaultH) * defaultH
+            }
+            val endBottomWorld = max(startTopWorld + defaultH, kotlin.math.ceil(rawBounds.bottom / defaultH) * defaultH)
+            val totalSpanH = (endBottomWorld - startTopWorld).coerceAtLeast(defaultH)
+            val pageCount = kotlin.math.ceil(totalSpanH / defaultH).toInt().coerceIn(1, MAX_PDF_PAGES)
+
+            return (0 until pageCount).map { pageIdx ->
+                val top = startTopWorld + pageIdx * defaultH
+                Rect(
+                    left = 0f,
+                    top = top,
+                    right = DEFAULT_A4_WORLD_WIDTH,
+                    bottom = top + defaultH
+                )
+            }
         }
 
-        val heightWorld = widthWorld * A4_ASPECT_H_OVER_W
-        val startTopWorld = if (rawBounds.top >= -24f && rawBounds.top < heightWorld) {
-            0f
-        } else {
-            rawBounds.top - PAGE_MARGIN_WORLD
-        }
-        val endBottomWorld = max(startTopWorld + heightWorld, rawBounds.bottom + PAGE_MARGIN_WORLD)
-        val totalSpanH = (endBottomWorld - startTopWorld).coerceAtLeast(heightWorld)
-        val pageCount = ceil(totalSpanH / heightWorld).toInt().coerceIn(1, MAX_PDF_PAGES)
+        // Multi-column or expanded canvas: partition world space into standard A4 chunks
+        val colStart = if (rawBounds.left >= -24f) 0 else kotlin.math.floor(rawBounds.left / DEFAULT_A4_WORLD_WIDTH).toInt()
+        val colEnd = kotlin.math.ceil(rawBounds.right / DEFAULT_A4_WORLD_WIDTH).toInt().coerceAtLeast(colStart + 1)
+        val rowStart = if (rawBounds.top >= -24f) 0 else kotlin.math.floor(rawBounds.top / defaultH).toInt()
+        val rowEnd = kotlin.math.ceil(rawBounds.bottom / defaultH).toInt().coerceAtLeast(rowStart + 1)
 
-        return (0 until pageCount).map { pageIdx ->
-            val top = startTopWorld + pageIdx * heightWorld
-            Rect(
-                left = leftWorld,
-                top = top,
-                right = leftWorld + widthWorld,
-                bottom = top + heightWorld
-            )
+        val candidateChunks = ArrayList<Rect>()
+        for (col in colStart until colEnd) {
+            for (row in rowStart until rowEnd) {
+                val chunk = Rect(
+                    left = col * DEFAULT_A4_WORLD_WIDTH,
+                    top = row * defaultH,
+                    right = (col + 1) * DEFAULT_A4_WORLD_WIDTH,
+                    bottom = (row + 1) * defaultH
+                )
+                val hasContent = document.strokes.any { it.bounds().overlaps(chunk) } ||
+                    document.texts.any { it.approximateBounds().overlaps(chunk) } ||
+                    document.images.any { it.bounds().overlaps(chunk) } ||
+                    document.shapes.any { it.bounds().overlaps(chunk) }
+
+                if (hasContent || (col == 0 && row == 0 && candidateChunks.isEmpty())) {
+                    candidateChunks.add(chunk)
+                }
+            }
+        }
+
+        return if (candidateChunks.isNotEmpty()) {
+            candidateChunks.take(MAX_PDF_PAGES)
+        } else {
+            listOf(Rect(0f, 0f, DEFAULT_A4_WORLD_WIDTH, defaultH))
         }
     }
 
@@ -361,25 +386,35 @@ object SlateExportManager {
         }
 
         // 4. High-DPI Isolated Stroke Layer (handles Area Eraser CLEAR & Highlighter cleanly)
-        if (strokeBitmap != null && strokeCanvas != null && document.strokes.isNotEmpty()) {
-            strokeBitmap.eraseColor(AndroidColor.TRANSPARENT)
-            val bmpScaleX = PDF_STROKE_BITMAP_W.toFloat() / pageWorld.width.coerceAtLeast(1f)
-            val bmpScaleY = PDF_STROKE_BITMAP_H.toFloat() / pageWorld.height.coerceAtLeast(1f)
-            strokeCanvas.save()
-            strokeCanvas.scale(bmpScaleX, bmpScaleY)
-            strokeCanvas.translate(-pageWorld.left, -pageWorld.top)
-            for (stroke in document.strokes) {
-                StrokeRenderer.drawAndroidStroke(strokeCanvas, stroke, isDarkCanvas, strokePaint)
-            }
-            strokeCanvas.restore()
+        val overlappingStrokes = document.strokes.filter { s ->
+            s.bounds().overlaps(pageWorld.inflate(s.size * 2f + 8f))
+        }
+        if (overlappingStrokes.isNotEmpty()) {
+            if (strokeBitmap != null && strokeCanvas != null) {
+                strokeBitmap.eraseColor(AndroidColor.TRANSPARENT)
+                val bmpScaleX = PDF_STROKE_BITMAP_W.toFloat() / pageWorld.width.coerceAtLeast(1f)
+                val bmpScaleY = PDF_STROKE_BITMAP_H.toFloat() / pageWorld.height.coerceAtLeast(1f)
+                strokeCanvas.save()
+                strokeCanvas.scale(bmpScaleX, bmpScaleY)
+                strokeCanvas.translate(-pageWorld.left, -pageWorld.top)
+                strokeCanvas.clipRect(pageWorld.left, pageWorld.top, pageWorld.right, pageWorld.bottom)
+                for (stroke in overlappingStrokes) {
+                    StrokeRenderer.drawAndroidStroke(strokeCanvas, stroke, isDarkCanvas, strokePaint)
+                }
+                strokeCanvas.restore()
 
-            val dstWorld = RectF(
-                pageWorld.left,
-                pageWorld.top,
-                pageWorld.right,
-                pageWorld.bottom
-            )
-            canvas.drawBitmap(strokeBitmap, null, dstWorld, imgPaint)
+                val dstWorld = RectF(
+                    pageWorld.left,
+                    pageWorld.top,
+                    pageWorld.right,
+                    pageWorld.bottom
+                )
+                canvas.drawBitmap(strokeBitmap, null, dstWorld, imgPaint)
+            } else {
+                for (stroke in overlappingStrokes) {
+                    StrokeRenderer.drawAndroidStroke(canvas, stroke, isDarkCanvas, strokePaint)
+                }
+            }
         }
 
         // 5. Crisp Vector Text Boxes
@@ -455,6 +490,8 @@ object SlateExportManager {
                     val contentObjId = 4 + idx * 3
                     val imgObjId = 5 + idx * 3
 
+                    pageBmp.eraseColor(android.graphics.Color.WHITE)
+                    pageCanvas.drawColor(android.graphics.Color.WHITE, android.graphics.PorterDuff.Mode.SRC)
                     renderPage(pageWorld, pageCanvas, bmpW)
                     pageBmp.getPixels(pixels, 0, bmpW, 0, 0, bmpW, bmpH)
                     var outIdx = 0

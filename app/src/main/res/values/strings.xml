@@ -183,4 +183,20 @@
     <string name="pen_type_pencil_desc">Grainy, graphite-like texture. Lighter strokes look faded and harder presses look darker, so it works well for sketching and shading.</string>
     <string name="pen_type_marker">Marker</string>
     <string name="pen_type_marker_desc">Thick, bold, opaque line with a flat-tip feel. Use it for headings, underlining, and emphasis.</string>
+
+    <!-- Auto-Straighten Lines, Per-Slate Backup & External Folder -->
+    <string name="auto_straighten_lines">Auto straighten lines</string>
+    <string name="auto_straighten_lines_desc">Automatically straightens pen strokes into crisp geometric lines</string>
+    <string name="slate_backup_title">Cloud backup</string>
+    <string name="slate_backup_enabled">Backup enabled</string>
+    <string name="slate_backup_disabled">Backup paused</string>
+    <string name="turn_on_backup">Turn on backup</string>
+    <string name="turn_off_backup">Turn off backup</string>
+    <string name="backup_status_on">Backup on</string>
+    <string name="backup_status_off">Backup off</string>
+    <string name="external_folder_title">Save to external folder</string>
+    <string name="external_folder_sub">Mirror slates to external storage (%1$s)</string>
+    <string name="external_folder_active">External storage active</string>
+    <string name="external_folder_disabled">External storage disabled</string>
+    <string name="external_folder_synced">Mirrored slates to external folder</string>
 </resources>

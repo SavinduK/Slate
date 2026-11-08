@@ -58,9 +58,30 @@ class SlateRepository(private val context: Context) {
     private val imagesDir = File(context.filesDir, "images").apply { mkdirs() }
     private val prefsFile = File(context.filesDir, "slate_prefs.bin")
     private val foldersFile = File(context.filesDir, "slate_folders.bin")
+    private val disabledBackupFile = File(context.filesDir, "disabled_backups.bin")
+    private val disabledBackupIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val externalDir: File? = try {
+        context.getExternalFilesDir("Slates")?.apply { mkdirs() }
+    } catch (_: Exception) {
+        null
+    }
 
     private val ioMutex = Mutex()
     private val bitmapCache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
+
+    init {
+        try {
+            if (disabledBackupFile.exists()) {
+                DataInputStream(BufferedInputStream(FileInputStream(disabledBackupFile))).use { inp ->
+                    val count = inp.readInt().coerceIn(0, 10000)
+                    repeat(count) {
+                        disabledBackupIds.add(inp.readUTF())
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     private data class FoldersIndexState(
         val folders: MutableList<SlateFolder> = ArrayList(),
@@ -75,6 +96,7 @@ class SlateRepository(private val context: Context) {
         private const val FORMAT_VERSION_V4 = 4
         private const val FORMAT_VERSION_V5 = 5
         private const val FORMAT_VERSION_V6 = 6
+        private const val FORMAT_VERSION_V7 = 7
         private const val PREFS_MAGIC = 0x53505246 // "SPRF"
         private const val FOLDERS_MAGIC = 0x53464C44 // "SFLD"
         private const val FOLDERS_VERSION = 1
@@ -125,7 +147,7 @@ class SlateRepository(private val context: Context) {
 
         private fun writeDocumentStream(out: DataOutputStream, doc: SlateDocument) {
             out.writeInt(MAGIC)
-            out.writeInt(FORMAT_VERSION_V6)
+            out.writeInt(FORMAT_VERSION_V7)
             out.writeUTF(doc.id)
             out.writeUTF(doc.title)
             out.writeLong(doc.updatedAt)
@@ -227,12 +249,15 @@ class SlateRepository(private val context: Context) {
                     }
                 }
             }
+
+            // V7 Per-Slate Cloud Backup Toggle Trailer
+            out.writeBoolean(doc.backupEnabled)
         }
 
         private fun readDocumentStream(inp: DataInputStream): SlateDocument? {
             if (inp.readInt() != MAGIC) return null
             val formatVersion = inp.readInt()
-            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V6) return null
+            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V7) return null
 
             val docId = inp.readUTF()
             val title = inp.readUTF()
@@ -436,6 +461,15 @@ class SlateRepository(private val context: Context) {
                 }
             }
 
+            var backupEnabled = true
+            if (formatVersion >= FORMAT_VERSION_V7) {
+                try {
+                    backupEnabled = inp.readBoolean()
+                } catch (_: Exception) {
+                    backupEnabled = true
+                }
+            }
+
             return SlateDocument(
                 id = docId,
                 title = title,
@@ -450,7 +484,8 @@ class SlateRepository(private val context: Context) {
                 folderId = folderId,
                 folderUpdatedAt = folderUpdatedAt,
                 pageTemplate = pageTemplate,
-                templateUpdatedAt = templateUpdatedAt
+                templateUpdatedAt = templateUpdatedAt,
+                backupEnabled = backupEnabled
             )
         }
 
@@ -475,7 +510,9 @@ class SlateRepository(private val context: Context) {
         val favouritesOnLeft: Boolean = false,
         val favouritesVerticalBias: Float = 0.5f,
         val sPenHoldToErase: Boolean = true,
-        val activePenType: PenType = PenType.PEN
+        val activePenType: PenType = PenType.PEN,
+        val saveToExternalFolder: Boolean = false,
+        val autoStraightenLines: Boolean = false
     )
 
     private fun resolveExistingSlateFileUnlocked(slateId: String): File? {
@@ -534,121 +571,138 @@ class SlateRepository(private val context: Context) {
 
     suspend fun loadPreferences(): AppPreferences = withContext(Dispatchers.IO) {
         ioMutex.withLock {
-            if (!prefsFile.exists()) {
-                return@withLock AppPreferences(
-                    darkModeOverride = false,
-                    favourites = DefaultFavourites,
-                    activeFavouriteIndex = 0,
-                    handDrawEnabled = false
-                )
-            }
-            try {
-                DataInputStream(BufferedInputStream(FileInputStream(prefsFile))).use { inp ->
-                    if (inp.readInt() != PREFS_MAGIC) throw IllegalStateException("Bad prefs magic")
-                    val darkFlag = inp.readByte().toInt()
-                    val darkOverride = when (darkFlag) {
-                        1 -> true
-                        0 -> false
-                        else -> null
+            loadPreferencesUnlocked()
+        }
+    }
+
+    private fun loadPreferencesUnlocked(): AppPreferences {
+        if (!prefsFile.exists()) {
+            return AppPreferences(
+                darkModeOverride = false,
+                favourites = DefaultFavourites,
+                activeFavouriteIndex = 0,
+                handDrawEnabled = false
+            )
+        }
+        return try {
+            DataInputStream(BufferedInputStream(FileInputStream(prefsFile))).use { inp ->
+                if (inp.readInt() != PREFS_MAGIC) throw IllegalStateException("Bad prefs magic")
+                val darkFlag = inp.readByte().toInt()
+                val darkOverride = when (darkFlag) {
+                    1 -> true
+                    0 -> false
+                    else -> null
+                }
+                val activeIdx = inp.readInt()
+                val rawCount = inp.readInt()
+                val count = rawCount.coerceIn(0, 12)
+                val favs = ArrayList<ToolPreset>(count)
+                repeat(count) {
+                    val toolOrd = inp.readInt()
+                    val tool = when (toolOrd) {
+                        2 -> ToolType.HIGHLIGHTER
+                        else -> ToolType.PEN
                     }
-                    val activeIdx = inp.readInt()
-                    val rawCount = inp.readInt()
-                    val count = rawCount.coerceIn(0, 12)
-                    val favs = ArrayList<ToolPreset>(count)
-                    repeat(count) {
-                        val toolOrd = inp.readInt()
-                        val tool = when (toolOrd) {
-                            2 -> ToolType.HIGHLIGHTER
-                            else -> ToolType.PEN
-                        }
-                        val color = inp.readLong()
-                        val size = inp.readFloat()
-                        val opacity = inp.readFloat()
-                        favs.add(ToolPreset(tool, color, size, opacity))
-                    }
-                    val handDraw = try {
-                        if (inp.available() > 0) inp.readBoolean() else false
-                    } catch (_: Exception) {
-                        false
-                    }
-                    val lockHorizontal = try {
-                        if (inp.available() > 0) inp.readBoolean() else false
-                    } catch (_: Exception) {
-                        false
-                    }
-                    val lockVertical = try {
-                        if (inp.available() > 0) inp.readBoolean() else false
-                    } catch (_: Exception) {
-                        false
-                    }
-                    val zoomLocked = try {
-                        if (inp.available() > 0) inp.readBoolean() else false
-                    } catch (_: Exception) {
-                        false
-                    }
-                    val favouritesOnLeft = try {
-                        if (inp.available() > 0) inp.readBoolean() else false
-                    } catch (_: Exception) {
-                        false
-                    }
-                    val favouritesVerticalBias = try {
-                        if (inp.available() > 0) inp.readFloat().coerceIn(0f, 1f) else 0.5f
-                    } catch (_: Exception) {
-                        0.5f
-                    }
-                    val sPenHoldToErase = try {
-                        if (inp.available() > 0) inp.readBoolean() else true
-                    } catch (_: Exception) {
-                        true
-                    }
-                    val activePenType = try {
-                        if (inp.available() > 0) {
-                            PenType.valueOf(inp.readUTF())
-                        } else {
-                            PenType.PEN
-                        }
-                    } catch (_: Exception) {
+                    val color = inp.readLong()
+                    val size = inp.readFloat()
+                    val opacity = inp.readFloat()
+                    favs.add(ToolPreset(tool, color, size, opacity))
+                }
+                val handDraw = try {
+                    if (inp.available() > 0) inp.readBoolean() else false
+                } catch (_: Exception) {
+                    false
+                }
+                val lockHorizontal = try {
+                    if (inp.available() > 0) inp.readBoolean() else false
+                } catch (_: Exception) {
+                    false
+                }
+                val lockVertical = try {
+                    if (inp.available() > 0) inp.readBoolean() else false
+                } catch (_: Exception) {
+                    false
+                }
+                val zoomLocked = try {
+                    if (inp.available() > 0) inp.readBoolean() else false
+                } catch (_: Exception) {
+                    false
+                }
+                val favouritesOnLeft = try {
+                    if (inp.available() > 0) inp.readBoolean() else false
+                } catch (_: Exception) {
+                    false
+                }
+                val favouritesVerticalBias = try {
+                    if (inp.available() > 0) inp.readFloat().coerceIn(0f, 1f) else 0.5f
+                } catch (_: Exception) {
+                    0.5f
+                }
+                val sPenHoldToErase = try {
+                    if (inp.available() > 0) inp.readBoolean() else true
+                } catch (_: Exception) {
+                    true
+                }
+                val activePenType = try {
+                    if (inp.available() > 0) {
+                        PenType.valueOf(inp.readUTF())
+                    } else {
                         PenType.PEN
                     }
-                    // Optional per-favourite PenType trailer
-                    try {
-                        if (inp.available() > 0) {
-                            val favPenCount = inp.readInt().coerceIn(0, favs.size)
-                            for (i in 0 until favPenCount) {
-                                val pt = try {
-                                    PenType.valueOf(inp.readUTF())
-                                } catch (_: Exception) {
-                                    PenType.PEN
-                                }
-                                favs[i] = favs[i].copy(penType = pt)
-                            }
-                        }
-                    } catch (_: Exception) {
-                    }
-
-                    val validFavs = if (rawCount in 0..12) favs else DefaultFavourites
-                    val safeIdx = if (validFavs.isEmpty()) {
-                        -1
-                    } else {
-                        activeIdx.coerceIn(-1, validFavs.lastIndex)
-                    }
-                    AppPreferences(
-                        darkModeOverride = darkOverride,
-                        favourites = validFavs,
-                        activeFavouriteIndex = safeIdx,
-                        handDrawEnabled = handDraw,
-                        lockHorizontalScroll = lockHorizontal,
-                        lockVerticalScroll = lockVertical,
-                        zoomLocked = zoomLocked,
-                        favouritesOnLeft = favouritesOnLeft,
-                        favouritesVerticalBias = favouritesVerticalBias,
-                        sPenHoldToErase = sPenHoldToErase,
-                        activePenType = activePenType
-                    )
+                } catch (_: Exception) {
+                    PenType.PEN
                 }
-            } catch (_: Exception) {
-                AppPreferences(false, DefaultFavourites, 0, false)
+                // Optional per-favourite PenType trailer
+                try {
+                    if (inp.available() > 0) {
+                        val favPenCount = inp.readInt().coerceIn(0, favs.size)
+                        for (i in 0 until favPenCount) {
+                            val pt = try {
+                                PenType.valueOf(inp.readUTF())
+                            } catch (_: Exception) {
+                                PenType.PEN
+                            }
+                            favs[i] = favs[i].copy(penType = pt)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+
+                val saveToExternal = try {
+                    if (inp.available() > 0) inp.readBoolean() else false
+                } catch (_: Exception) {
+                    false
+                }
+                val autoStraighten = try {
+                    if (inp.available() > 0) inp.readBoolean() else false
+                } catch (_: Exception) {
+                    false
+                }
+
+                val validFavs = if (rawCount in 0..12) favs else DefaultFavourites
+                val safeIdx = if (validFavs.isEmpty()) {
+                    -1
+                } else {
+                    activeIdx.coerceIn(-1, validFavs.lastIndex)
+                }
+                AppPreferences(
+                    darkModeOverride = darkOverride,
+                    favourites = validFavs,
+                    activeFavouriteIndex = safeIdx,
+                    handDrawEnabled = handDraw,
+                    lockHorizontalScroll = lockHorizontal,
+                    lockVerticalScroll = lockVertical,
+                    zoomLocked = zoomLocked,
+                    favouritesOnLeft = favouritesOnLeft,
+                    favouritesVerticalBias = favouritesVerticalBias,
+                    sPenHoldToErase = sPenHoldToErase,
+                    activePenType = activePenType,
+                    saveToExternalFolder = saveToExternal,
+                    autoStraightenLines = autoStraighten
+                )
             }
+        } catch (_: Exception) {
+            AppPreferences(false, DefaultFavourites, 0, false)
         }
     }
 
@@ -685,6 +739,8 @@ class SlateRepository(private val context: Context) {
                     for (f in prefs.favourites) {
                         out.writeUTF(f.penType.name)
                     }
+                    out.writeBoolean(prefs.saveToExternalFolder)
+                    out.writeBoolean(prefs.autoStraightenLines)
                 }
                 tmp.renameTo(prefsFile)
             } catch (_: Exception) {
@@ -956,11 +1012,100 @@ class SlateRepository(private val context: Context) {
                     id = id,
                     title = title,
                     updatedAt = updatedAt,
-                    strokeCount = strokeCount
+                    strokeCount = strokeCount,
+                    backupEnabled = !disabledBackupIds.contains(id)
                 )
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun saveDisabledBackupIdsUnlocked() {
+        try {
+            val tmp = File(context.filesDir, "disabled_backups.tmp")
+            DataOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { out ->
+                out.writeInt(disabledBackupIds.size)
+                for (id in disabledBackupIds) {
+                    out.writeUTF(id)
+                }
+            }
+            tmp.renameTo(disabledBackupFile)
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun setSlateBackupEnabled(slateId: String, enabled: Boolean): SlateDocument? = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            if (enabled) {
+                disabledBackupIds.remove(slateId)
+            } else {
+                disabledBackupIds.add(slateId)
+            }
+            saveDisabledBackupIdsUnlocked()
+            val doc = loadSlateUnlocked(slateId)
+            if (doc != null) {
+                val updated = doc.copy(backupEnabled = enabled)
+                writeSlateBinaryOnlyUnlocked(updated)
+                updated
+            } else {
+                null
+            }
+        }
+    }
+
+    fun isSlateBackupEnabled(slateId: String): Boolean = !disabledBackupIds.contains(slateId)
+
+    fun getExternalFolderPath(): String =
+        externalDir?.absolutePath ?: "Android/data/com.savindu.slate/files/Slates"
+
+    suspend fun syncAllSlatesToExternalFolder() = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            val ext = externalDir ?: return@withLock
+            ext.mkdirs()
+            val files = slatesDir.listFiles { f -> f.isFile && f.name.endsWith(".slate") } ?: return@withLock
+            for (f in files) {
+                try {
+                    f.copyTo(File(ext, f.name), overwrite = true)
+                } catch (_: Exception) {
+                }
+                val thumb = File(thumbsDir, f.name.replace(".slate", ".png"))
+                if (thumb.exists()) {
+                    try {
+                        thumb.copyTo(File(ext, thumb.name), overwrite = true)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    fun getFoldersIndexState(): Pair<List<SlateFolder>, Map<String, String>> {
+        val s = readFoldersIndexUnlocked()
+        return s.folders.toList() to s.slateFolderMap.toMap()
+    }
+
+    suspend fun importFoldersIndexFromSync(
+        remoteFolders: List<SlateFolder>,
+        remoteFolderMap: Map<String, String>
+    ) = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            val current = readFoldersIndexUnlocked()
+            val mergedFoldersById = current.folders.associateBy { it.id }.toMutableMap()
+            for (rf in remoteFolders) {
+                val existing = mergedFoldersById[rf.id]
+                if (existing == null || rf.updatedAt >= existing.updatedAt) {
+                    mergedFoldersById[rf.id] = rf
+                }
+            }
+            current.folders.clear()
+            current.folders.addAll(mergedFoldersById.values)
+            for ((sId, fId) in remoteFolderMap) {
+                if (fId in mergedFoldersById.keys && !current.slateFolderMap.containsKey(sId)) {
+                    current.slateFolderMap[sId] = fId
+                }
+            }
+            writeFoldersIndexUnlocked(current)
         }
     }
 
@@ -1169,6 +1314,28 @@ class SlateRepository(private val context: Context) {
 
             // Generate compact thumbnail slate_<uuid>.png for Home screen & Drive sync
             generateThumbnailInternal(docToWrite, isDarkCanvas)
+
+            if (docToWrite.backupEnabled) {
+                disabledBackupIds.remove(docToWrite.id)
+            } else {
+                disabledBackupIds.add(docToWrite.id)
+            }
+            saveDisabledBackupIdsUnlocked()
+
+            try {
+                val prefs = loadPreferencesUnlocked()
+                if (prefs.saveToExternalFolder && externalDir != null) {
+                    canonicalTarget.copyTo(File(externalDir, canonicalTarget.name), overwrite = true)
+                    canonicalTarget.copyTo(File(externalDir, "${docToWrite.id}.slate"), overwrite = true)
+                    val thumbFile = File(thumbsDir, thumbDriveFileName(docToWrite.id))
+                    if (thumbFile.exists()) {
+                        thumbFile.copyTo(File(externalDir, thumbFile.name), overwrite = true)
+                        thumbFile.copyTo(File(externalDir, "${docToWrite.id}.png"), overwrite = true)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
             docToWrite
         }
     }
@@ -1271,6 +1438,17 @@ class SlateRepository(private val context: Context) {
             File(slatesDir, "$id.slate").delete()
             File(thumbsDir, thumbDriveFileName(id)).delete()
             File(thumbsDir, "$id.png").delete()
+
+            disabledBackupIds.remove(id)
+            saveDisabledBackupIdsUnlocked()
+
+            try {
+                externalDir?.let { ext ->
+                    File(ext, slateDriveFileName(id)).delete()
+                    File(ext, thumbDriveFileName(id)).delete()
+                }
+            } catch (_: Exception) {
+            }
 
             val foldersState = readFoldersIndexUnlocked()
             if (foldersState.slateFolderMap.remove(id) != null) {

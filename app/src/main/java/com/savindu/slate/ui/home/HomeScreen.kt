@@ -146,6 +146,8 @@ fun HomeScreen(
     onSignInDrive: () -> Unit,
     onSyncNow: () -> Unit,
     onSignOutDrive: () -> Unit,
+    onToggleSlateBackup: (String) -> Unit = {},
+    onToggleSaveToExternalFolder: () -> Unit = {},
     onOpenSharedDriveLink: (String) -> Unit = {}
 ) {
     val palette = LocalSlatePalette.current
@@ -423,7 +425,8 @@ fun HomeScreen(
                                         slate = slate,
                                         repository = repository,
                                         onClick = { onOpenSlate(slate.id) },
-                                        onLongPress = { contextMenuSlate = slate }
+                                        onLongPress = { contextMenuSlate = slate },
+                                        onToggleBackup = { onToggleSlateBackup(slate.id) }
                                     )
                                 }
                             }
@@ -656,6 +659,14 @@ fun HomeScreen(
                             )
                         }
 
+                        ExternalFolderSettingsPill(
+                            active = uiState.saveToExternalFolder,
+                            path = uiState.externalFolderPath,
+                            onClick = {
+                                onToggleSaveToExternalFolder()
+                            }
+                        )
+
                         GlassContextActionPill(
                             icon = if (uiState.darkMode) SlateIconType.SUN else SlateIconType.MOON,
                             label = if (uiState.darkMode) {
@@ -737,6 +748,22 @@ fun HomeScreen(
                                 onClick = {
                                     contextMenuSlate = null
                                     renameDialogSlate = targetSlate
+                                }
+                            )
+
+                            GlassContextActionPill(
+                                icon = if (targetSlate.backupEnabled) SlateIconType.CLOUD_OFF else SlateIconType.CLOUD_DONE,
+                                label = if (targetSlate.backupEnabled) {
+                                    stringResource(R.string.turn_off_backup)
+                                } else {
+                                    stringResource(R.string.turn_on_backup)
+                                },
+                                tint = palette.textPrimary,
+                                testTag = "context_backup_toggle_button",
+                                onClick = {
+                                    val sId = targetSlate.id
+                                    contextMenuSlate = null
+                                    onToggleSlateBackup(sId)
                                 }
                             )
 
@@ -1147,6 +1174,87 @@ private fun SPenHoldEraseSettingsPill(
 }
 
 @Composable
+private fun ExternalFolderSettingsPill(
+    active: Boolean,
+    path: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    val pillShape = RoundedCornerShape(22.dp)
+
+    Row(
+        modifier = Modifier
+            .testTag("settings_external_folder_toggle")
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clip(pillShape)
+            .background(
+                if (active) {
+                    palette.glassBubbleActive
+                } else {
+                    Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.16f)
+                }
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.45f), pillShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SlateVectorIcon(
+            icon = SlateIconType.FOLDER_EXTERNAL,
+            contentDescription = null,
+            size = 22.dp,
+            tint = palette.textPrimary
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.external_folder_title),
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = palette.textPrimary
+            )
+            Text(
+                text = stringResource(
+                    if (active) R.string.external_folder_active else R.string.external_folder_sub
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(
+                    if (active) {
+                        palette.accentGlow.copy(alpha = if (palette.isDark) 0.34f else 0.24f)
+                    } else {
+                        Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.22f)
+                    }
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.42f), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(
+                    if (active) R.string.external_folder_synced else R.string.external_folder_disabled
+                ),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.textPrimary
+            )
+        }
+    }
+}
+
+
+@Composable
 private fun GlassContextActionPill(
     icon: SlateIconType,
     label: String,
@@ -1194,7 +1302,8 @@ private fun SlateGridGlassCard(
     slate: SlateSummary,
     repository: SlateRepository,
     onClick: () -> Unit,
-    onLongPress: () -> Unit
+    onLongPress: () -> Unit,
+    onToggleBackup: () -> Unit = {}
 ) {
     val palette = LocalSlatePalette.current
     var pressed by remember { mutableStateOf(false) }
@@ -1297,6 +1406,27 @@ private fun SlateGridGlassCard(
                         style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
+            }
+
+            // Cloud backup status badge / button in the top-right corner of preview
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable { onToggleBackup() }
+                    .padding(6.dp)
+                    .testTag("slate_card_backup_toggle_${slate.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                SlateVectorIcon(
+                    icon = if (slate.backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
+                    contentDescription = if (slate.backupEnabled) stringResource(R.string.backup_status_on) else stringResource(R.string.backup_status_off),
+                    size = 14.dp,
+                    tint = if (slate.backupEnabled) Color(0xFF10B981) else Color(0xFFF43F5E)
+                )
             }
         }
 

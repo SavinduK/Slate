@@ -226,7 +226,8 @@ data class SlateSummary(
     val strokeCount: Int,
     val previewColorBgDark: Boolean = false,
     val version: Long = 1L,
-    val folderId: String? = null
+    val folderId: String? = null,
+    val backupEnabled: Boolean = true
 )
 
 @Immutable
@@ -244,7 +245,8 @@ data class SlateDocument(
     val folderId: String? = null,
     val folderUpdatedAt: Long = 0L,
     val pageTemplate: PageTemplate = PageTemplate.BLANK,
-    val templateUpdatedAt: Long = 0L
+    val templateUpdatedAt: Long = 0L,
+    val backupEnabled: Boolean = true
 ) {
     fun contentBounds(): Rect? {
         var minX = Float.POSITIVE_INFINITY
@@ -332,3 +334,66 @@ fun isDefaultUntitledSlateTitle(title: String): Boolean {
 fun initialRenameDraftForTitle(title: String): String {
     return if (isDefaultUntitledSlateTitle(title)) "" else title
 }
+
+/**
+ * Straightens hand-drawn pen strokes into crisp geometric lines with intelligent snapping
+ * for horizontal, vertical, and diagonal alignments.
+ */
+fun straightenStrokePoints(rawPoints: List<StrokePoint>): List<StrokePoint> {
+    if (rawPoints.size < 2) return rawPoints
+    val first = rawPoints.first()
+    val last = rawPoints.last()
+    val dx = last.x - first.x
+    val dy = last.y - first.y
+    val dist = kotlin.math.hypot(dx, dy)
+    if (dist < 6f) return rawPoints
+
+    val angleRad = kotlin.math.atan2(dy, dx)
+    val angleDeg = Math.toDegrees(angleRad.toDouble()).toFloat()
+    val absAngle = kotlin.math.abs(angleDeg)
+
+    // Snap to pure horizontal if within 12 degrees
+    val snappedLast = when {
+        absAngle < 12f -> StrokePoint(first.x + dist, first.y, last.pressure, last.speed)
+        absAngle > 168f -> StrokePoint(first.x - dist, first.y, last.pressure, last.speed)
+        kotlin.math.abs(absAngle - 90f) < 12f -> {
+            val signY = if (dy >= 0f) 1f else -1f
+            StrokePoint(first.x, first.y + dist * signY, last.pressure, last.speed)
+        }
+        kotlin.math.abs(absAngle - 45f) < 8f -> {
+            val signX = if (dx >= 0f) 1f else -1f
+            val signY = if (dy >= 0f) 1f else -1f
+            val diag = dist * 0.7071f
+            StrokePoint(first.x + diag * signX, first.y + diag * signY, last.pressure, last.speed)
+        }
+        kotlin.math.abs(absAngle - 135f) < 8f -> {
+            val signX = if (dx >= 0f) 1f else -1f
+            val signY = if (dy >= 0f) 1f else -1f
+            val diag = dist * 0.7071f
+            StrokePoint(first.x + diag * signX, first.y + diag * signY, last.pressure, last.speed)
+        }
+        else -> last
+    }
+
+    val stepPx = 16f
+    val steps = max(2, (dist / stepPx).toInt().coerceAtMost(60))
+    val avgPressure = rawPoints.map { it.pressure }.average().toFloat()
+    val avgSpeed = rawPoints.map { it.speed }.average().toFloat()
+
+    val out = ArrayList<StrokePoint>(steps + 1)
+    for (i in 0..steps) {
+        val t = i.toFloat() / steps.toFloat()
+        val curPressure = first.pressure + (snappedLast.pressure - first.pressure) * t
+        val curSpeed = first.speed + (snappedLast.speed - first.speed) * t
+        out.add(
+            StrokePoint(
+                x = first.x + (snappedLast.x - first.x) * t,
+                y = first.y + (snappedLast.y - first.y) * t,
+                pressure = (curPressure * 0.5f + avgPressure * 0.5f).coerceIn(0.1f, 1.5f),
+                speed = (curSpeed * 0.5f + avgSpeed * 0.5f).coerceAtLeast(0f)
+            )
+        )
+    }
+    return out
+}
+

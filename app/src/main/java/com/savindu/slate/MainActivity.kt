@@ -259,6 +259,8 @@ fun SlateAppNavHost(
                 onToggleDarkMode = viewModel::toggleDarkMode,
                 onToggleHandDraw = viewModel::toggleHandDraw,
                 onToggleSPenHoldToErase = viewModel::toggleSPenHoldToErase,
+                onToggleSlateBackup = viewModel::toggleSlateBackup,
+                onToggleSaveToExternalFolder = { viewModel.toggleSaveToExternalFolder(context) },
                 onSignInDrive = {
                     val act = context.findHostActivity()
                     if (act != null) {

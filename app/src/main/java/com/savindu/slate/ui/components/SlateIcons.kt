@@ -80,7 +80,11 @@ enum class SlateIconType {
     PEN_FOUNTAIN,
     PEN_BRUSH,
     PEN_PENCIL,
-    PEN_MARKER
+    PEN_MARKER,
+    CLOUD_OFF,
+    CLOUD_DONE,
+    RULER_STRAIGHT,
+    FOLDER_EXTERNAL
 }
 
 fun penTypeToIcon(penType: PenType): SlateIconType = when (penType) {
@@ -175,6 +179,10 @@ fun SlateVectorIcon(
             SlateIconType.PEN_BRUSH -> drawBrushPen(w, h, tint, stroke)
             SlateIconType.PEN_PENCIL -> drawPencil(w, h, tint, stroke)
             SlateIconType.PEN_MARKER -> drawMarkerPen(w, h, tint, stroke)
+            SlateIconType.CLOUD_OFF -> drawCloudOff(w, h, tint, stroke)
+            SlateIconType.CLOUD_DONE -> drawCloudDone(w, h, tint, stroke)
+            SlateIconType.RULER_STRAIGHT -> drawRulerStraight(w, h, tint, stroke)
+            SlateIconType.FOLDER_EXTERNAL -> drawFolderExternal(w, h, tint, stroke)
         }
     }
 }
@@ -573,6 +581,99 @@ private fun DrawScope.drawCloudSync(w: Float, h: Float, tint: Color, stroke: Str
         color = tint,
         start = Offset(w * 0.50f, h * 0.45f),
         end = Offset(w * 0.50f, h * 0.65f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawCloudOff(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val cloud = Path().apply {
+        moveTo(w * 0.27f, h * 0.72f)
+        quadraticTo(w * 0.13f, h * 0.72f, w * 0.13f, h * 0.57f)
+        quadraticTo(w * 0.13f, h * 0.43f, w * 0.27f, h * 0.42f)
+        quadraticTo(w * 0.31f, h * 0.24f, w * 0.50f, h * 0.24f)
+        quadraticTo(w * 0.68f, h * 0.24f, w * 0.73f, h * 0.40f)
+        quadraticTo(w * 0.87f, h * 0.41f, w * 0.87f, h * 0.56f)
+        quadraticTo(w * 0.87f, h * 0.72f, w * 0.71f, h * 0.72f)
+        lineTo(w * 0.27f, h * 0.72f)
+    }
+    drawPath(cloud, tint.copy(alpha = 0.55f), style = stroke)
+    // Clean diagonal slash through the cloud
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.22f, h * 0.22f),
+        end = Offset(w * 0.78f, h * 0.78f),
+        strokeWidth = stroke.width * 1.25f,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawCloudDone(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val cloud = Path().apply {
+        moveTo(w * 0.27f, h * 0.72f)
+        quadraticTo(w * 0.13f, h * 0.72f, w * 0.13f, h * 0.57f)
+        quadraticTo(w * 0.13f, h * 0.43f, w * 0.27f, h * 0.42f)
+        quadraticTo(w * 0.31f, h * 0.24f, w * 0.50f, h * 0.24f)
+        quadraticTo(w * 0.68f, h * 0.24f, w * 0.73f, h * 0.40f)
+        quadraticTo(w * 0.87f, h * 0.41f, w * 0.87f, h * 0.56f)
+        quadraticTo(w * 0.87f, h * 0.72f, w * 0.71f, h * 0.72f)
+        lineTo(w * 0.27f, h * 0.72f)
+    }
+    drawPath(cloud, tint, style = stroke)
+    val check = Path().apply {
+        moveTo(w * 0.38f, h * 0.54f)
+        lineTo(w * 0.47f, h * 0.62f)
+        lineTo(w * 0.62f, h * 0.44f)
+    }
+    drawPath(check, tint, style = Stroke(width = stroke.width * 1.15f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+}
+
+
+private fun DrawScope.drawRulerStraight(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    // 45-degree angled crisp straight line ruler with perpendicular hash markings
+    val p1 = Offset(w * 0.20f, h * 0.78f)
+    val p2 = Offset(w * 0.80f, h * 0.22f)
+    drawLine(
+        color = tint,
+        start = p1,
+        end = p2,
+        strokeWidth = stroke.width * 1.2f,
+        cap = StrokeCap.Round
+    )
+    val dx = p2.x - p1.x
+    val dy = p2.y - p1.y
+    val len = kotlin.math.hypot(dx, dy)
+    val nx = -dy / len
+    val ny = dx / len
+    val tickCount = 4
+    for (i in 1..tickCount) {
+        val t = i.toFloat() / (tickCount + 1).toFloat()
+        val cx = p1.x + dx * t
+        val cy = p1.y + dy * t
+        val tickLen = if (i == 2 || i == 3) w * 0.16f else w * 0.10f
+        drawLine(
+            color = tint,
+            start = Offset(cx, cy),
+            end = Offset(cx + nx * tickLen, cy + ny * tickLen),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawFolderExternal(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawFolder(w, h, tint, stroke)
+    // Small arrow pointing outwards to indicate external storage
+    val arrow = Path().apply {
+        moveTo(w * 0.58f, h * 0.40f)
+        lineTo(w * 0.78f, h * 0.40f)
+        lineTo(w * 0.78f, h * 0.60f)
+    }
+    drawPath(arrow, tint, style = stroke)
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.52f, h * 0.66f),
+        end = Offset(w * 0.77f, h * 0.41f),
         strokeWidth = stroke.width,
         cap = StrokeCap.Round
     )
