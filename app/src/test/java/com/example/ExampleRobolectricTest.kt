@@ -1395,16 +1395,16 @@ class ExampleRobolectricTest {
         assertTrue(com.savindu.slate.model.isDefaultUntitledSlateTitle("Untitled Note"))
         assertEquals("", com.savindu.slate.model.initialRenameDraftForTitle("Untitled Note"))
 
-        // 2. Create and persist a Text Note (V8 binary + note_docs.bin quick summary)
+        // 2. Create and persist a titleless Text Note (V8 binary + note_docs.bin quick summary)
         val noteDoc = repo.createNewSlate(
-            defaultTitle = "Untitled Note",
+            defaultTitle = "",
             mode = com.savindu.slate.model.SlateMode.NOTE
         )
         assertEquals(com.savindu.slate.model.SlateMode.NOTE, noteDoc.mode)
+        assertEquals("", noteDoc.title)
         assertTrue(repo.isNoteSlateSync(noteDoc.id))
 
         val populated = noteDoc.copy(
-            title = "Grocery Run",
             updatedAt = 20_000L,
             noteText = "# Market\n- [ ] Apples\n- [x] Coffee",
             noteUpdatedAt = 20_000L
@@ -1414,7 +1414,7 @@ class ExampleRobolectricTest {
         val loaded = repo.loadSlate(noteDoc.id)
         assertNotNull(loaded)
         assertEquals(com.savindu.slate.model.SlateMode.NOTE, loaded!!.mode)
-        assertEquals("Grocery Run", loaded.title)
+        assertEquals("", loaded.title)
         assertEquals("# Market\n- [ ] Apples\n- [x] Coffee", loaded.noteText)
 
         val noteSummary = repo.listSlates().first { it.id == noteDoc.id }
@@ -1438,7 +1438,7 @@ class ExampleRobolectricTest {
         val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
-        val blankNote = repo.createNewSlate("Untitled Note", mode = com.savindu.slate.model.SlateMode.NOTE)
+        val blankNote = repo.createNewSlate("", mode = com.savindu.slate.model.SlateMode.NOTE)
         vm.openNote(blankNote.id)
         for (i in 0 until 60) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -1446,11 +1446,8 @@ class ExampleRobolectricTest {
             Thread.sleep(20)
         }
         assertTrue("Blank note should open directly in Edit mode", vm.noteState.value.isEditMode)
-        vm.beginNoteTitleEdit()
-        assertEquals("", vm.noteState.value.title)
-        vm.updateNoteTitle("Meeting Notes")
-        vm.commitNoteTitleEdit()
-        assertEquals("Meeting Notes", vm.noteState.value.title)
+        vm.updateNoteContent("Quick titleless note")
+        assertEquals("Quick titleless note", vm.noteState.value.content)
         vm.stopNoteSessionAndSave()
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
@@ -1500,6 +1497,95 @@ class ExampleRobolectricTest {
         assertTrue("Long text note should export multiple A4 pages", notePages >= 2)
         assertTrue("Exported note PDF file should exist and be non-empty", notePdfFile.exists() && notePdfFile.length() > 0L)
         vm.cancelPendingSavesForTest()
+    }
+
+    @Test
+    fun `note card color persists in v10 format quick summary index and crdt merge`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+
+        val note = repo.createNewSlate(
+            defaultTitle = "Color Test",
+            mode = com.savindu.slate.model.SlateMode.NOTE
+        )
+        repo.saveSlate(
+            note.copy(noteText = "Pastel card note body", noteUpdatedAt = System.currentTimeMillis()),
+            isDarkCanvas = false
+        )
+
+        val lime = 0xFFDCE775L
+        val updated = repo.setNoteCardColor(note.id, lime)
+        assertNotNull(updated)
+        assertEquals(lime, updated!!.noteColorArgb)
+
+        val reloaded = repo.loadSlate(note.id)
+        assertEquals(lime, reloaded!!.noteColorArgb)
+
+        // Fresh repository instance reloads note_docs.bin V2 with color intact
+        val freshRepo = SlateRepository(app)
+        val summary = freshRepo.listSlates().first { it.id == note.id }
+        assertEquals(lime, summary.noteColorArgb)
+
+        // CRDT LWW picks newer noteColorUpdatedAt
+        val sky = 0xFF81D4FAL
+        val remote = reloaded.copy(
+            version = reloaded.version + 1L,
+            noteColorArgb = sky,
+            noteColorUpdatedAt = reloaded.noteColorUpdatedAt + 5_000L
+        )
+        val merged = com.savindu.slate.sync.SlateCrdtMerger.mergeDocuments(reloaded, remote)
+        assertEquals(sky, merged.noteColorArgb)
+    }
+
+    @Test
+    fun `canvas preview captures top 100 percent viewport without zooming out to distant lower strokes`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+
+        val doc = repo.createNewSlate("Top View Preview Slate")
+        // Stroke inside the opening top-100% viewport (around y=120)
+        val topStroke = StrokeItem(
+            id = "top_s",
+            tool = ToolType.PEN,
+            colorArgb = 0xFF000000L,
+            size = 28f,
+            opacity = 1f,
+            points = listOf(StrokePoint(80f, 120f), StrokePoint(360f, 120f))
+        )
+        // Distant lower stroke far below the opening 100% viewport (around y=4200)
+        val distantLowerStroke = StrokeItem(
+            id = "bottom_s",
+            tool = ToolType.PEN,
+            colorArgb = 0xFFE11D48L,
+            size = 32f,
+            opacity = 1f,
+            points = listOf(StrokePoint(80f, 4200f), StrokePoint(480f, 4200f))
+        )
+        repo.saveSlate(doc.copy(strokes = listOf(topStroke, distantLowerStroke)), isDarkCanvas = false)
+
+        val thumb = repo.getThumbnailBitmapSync(doc.id)
+        assertNotNull("Canvas thumbnail should be generated", thumb)
+        val bmp = thumb!!
+
+        // Verify dark ink from topStroke exists in top third AND red ink from distantLowerStroke is NOT pulled into frame
+        var blackTopPixels = 0
+        var redBottomPixels = 0
+        for (y in 0 until bmp.height) {
+            for (x in 0 until bmp.width) {
+                val px = bmp.getPixel(x, y)
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                if (r < 60 && g < 60 && b < 60 && y < bmp.height / 2) {
+                    blackTopPixels++
+                }
+                if (r > 180 && g < 90 && b < 130) {
+                    redBottomPixels++
+                }
+            }
+        }
+        assertTrue("Top viewport stroke should be clearly rendered near top of preview", blackTopPixels > 20)
+        assertEquals("Distant lower stroke outside 100% top view should not appear in preview", 0, redBottomPixels)
     }
 }
 

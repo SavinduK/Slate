@@ -340,13 +340,12 @@ object SlateExportManager {
 
     private data class PdfNoteLine(
         val text: String,
-        val isHeading: Boolean = false,
-        val isTitle: Boolean = false
+        val isHeading: Boolean = false
     )
 
     private fun paginateTextNoteForA4(
         document: SlateDocument,
-        titlePaint: AndroidPaint,
+        headingPaint: AndroidPaint,
         bodyPaint: AndroidPaint
     ): List<List<PdfNoteLine>> {
         val marginX = 48f
@@ -354,9 +353,6 @@ object SlateExportManager {
         val usableH = A4_HEIGHT_PT - 96f
 
         val wrappedLines = ArrayList<PdfNoteLine>()
-        val cleanTitle = document.title.trim().ifEmpty { "Untitled Note" }
-        wrappedLines.add(PdfNoteLine(cleanTitle, isHeading = true, isTitle = true))
-        wrappedLines.add(PdfNoteLine(""))
 
         fun wrapLine(raw: String, paint: AndroidPaint, isHeading: Boolean) {
             if (raw.isEmpty()) {
@@ -385,9 +381,9 @@ object SlateExportManager {
         for (raw in bodyRawLines) {
             val trimmed = raw.trimEnd()
             when {
-                trimmed.startsWith("### ") -> wrapLine(trimmed.removePrefix("### "), titlePaint, isHeading = true)
-                trimmed.startsWith("## ") -> wrapLine(trimmed.removePrefix("## "), titlePaint, isHeading = true)
-                trimmed.startsWith("# ") -> wrapLine(trimmed.removePrefix("# "), titlePaint, isHeading = true)
+                trimmed.startsWith("### ") -> wrapLine(trimmed.removePrefix("### "), headingPaint, isHeading = true)
+                trimmed.startsWith("## ") -> wrapLine(trimmed.removePrefix("## "), headingPaint, isHeading = true)
+                trimmed.startsWith("# ") -> wrapLine(trimmed.removePrefix("# "), headingPaint, isHeading = true)
                 trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ") ->
                     wrapLine("[x] " + trimmed.drop(6), bodyPaint, isHeading = false)
                 trimmed.startsWith("- [ ] ") ->
@@ -400,7 +396,7 @@ object SlateExportManager {
         var currentPage = ArrayList<PdfNoteLine>()
         var yOffset = 0f
         for (line in wrappedLines) {
-            val stepH = if (line.isTitle) 30f else if (line.isHeading) 24f else 18f
+            val stepH = if (line.isHeading) 24f else 18f
             if (yOffset + stepH > usableH && currentPage.isNotEmpty()) {
                 pages.add(currentPage)
                 currentPage = ArrayList()
@@ -413,7 +409,7 @@ object SlateExportManager {
             pages.add(currentPage)
         }
         if (pages.isEmpty()) {
-            pages.add(listOf(PdfNoteLine(cleanTitle, isHeading = true, isTitle = true)))
+            pages.add(listOf(PdfNoteLine("")))
         }
         return pages.take(MAX_PDF_PAGES)
     }
@@ -426,12 +422,6 @@ object SlateExportManager {
         outFile: File
     ): Int {
         val inkColor = if (isDarkCanvas) 0xFFF3F6FC.toInt() else 0xFF1C1F26.toInt()
-        val titlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-            color = inkColor
-            textSize = 20f
-            isFakeBoldText = true
-            if (typeface != null) this.typeface = typeface
-        }
         val headingPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
             color = inkColor
             textSize = 15f
@@ -451,21 +441,14 @@ object SlateExportManager {
             canvas.drawColor(solidBackgroundArgb)
             var y = 56f
             for (line in lines) {
-                when {
-                    line.isTitle -> {
-                        canvas.drawText(line.text, marginX, y, titlePaint)
-                        y += 30f
+                if (line.isHeading) {
+                    canvas.drawText(line.text, marginX, y, headingPaint)
+                    y += 24f
+                } else {
+                    if (line.text.isNotEmpty()) {
+                        canvas.drawText(line.text, marginX, y, bodyPaint)
                     }
-                    line.isHeading -> {
-                        canvas.drawText(line.text, marginX, y, headingPaint)
-                        y += 24f
-                    }
-                    else -> {
-                        if (line.text.isNotEmpty()) {
-                            canvas.drawText(line.text, marginX, y, bodyPaint)
-                        }
-                        y += 18f
-                    }
+                    y += 18f
                 }
             }
         }

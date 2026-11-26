@@ -234,7 +234,8 @@ data class SlateSummary(
     val folderId: String? = null,
     val backupEnabled: Boolean = true,
     val mode: SlateMode = SlateMode.CANVAS,
-    val notePreview: String = ""
+    val notePreview: String = "",
+    val noteColorArgb: Long = 0L
 )
 
 @Immutable
@@ -256,7 +257,9 @@ data class SlateDocument(
     val backupEnabled: Boolean = true,
     val mode: SlateMode = SlateMode.CANVAS,
     val noteText: String = "",
-    val noteUpdatedAt: Long = updatedAt
+    val noteUpdatedAt: Long = updatedAt,
+    val noteColorArgb: Long = 0L,
+    val noteColorUpdatedAt: Long = 0L
 ) {
     fun contentBounds(): Rect? {
         var minX = Float.POSITIVE_INFINITY
@@ -328,6 +331,19 @@ val DefaultFavourites = listOf(
     ToolPreset(ToolType.PEN, 0xFF181C24L, 5f, 1.0f, PenType.PEN),
     ToolPreset(ToolType.PEN, 0xFF2563EBL, 3.5f, 0.95f, PenType.FOUNTAIN_PEN),
     ToolPreset(ToolType.HIGHLIGHTER, 0xFFF59E0BL, 24f, 0.40f)
+)
+
+/**
+ * Curated translucent pastel & clear glass swatches for Text Note home cards (`0L` = Clear Glass).
+ */
+val NoteCardColorOptions = listOf(
+    0L,           // Clear Glass
+    0xFFDCE775L,  // Lime
+    0xFFFFAB91L,  // Peach Coral
+    0xFFFFCC80L,  // Warm Amber
+    0xFF81D4FAL,  // Sky Blue
+    0xFFCE93D8L,  // Lavender
+    0xFF80CBC4L   // Soft Mint
 )
 
 /**

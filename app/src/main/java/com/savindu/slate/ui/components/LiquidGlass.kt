@@ -175,7 +175,8 @@ fun Modifier.liquidGlass(
     }
 
     val baseTint = surfaceColorOverride ?: palette.glassTint
-    val effectiveTintAlpha = (baseTint.alpha + brightenAlpha).coerceIn(0f, 0.45f)
+    val maxTintAlpha = if (surfaceColorOverride != null) 0.58f else 0.45f
+    val effectiveTintAlpha = (baseTint.alpha + brightenAlpha).coerceIn(0f, maxTintAlpha)
     val effectiveTint = baseTint.copy(alpha = effectiveTintAlpha)
 
     val borderBrush = Brush.linearGradient(
@@ -272,15 +273,23 @@ fun Modifier.liquidGlass(
                     drawRect(color = effectiveTint)
                 } else {
                     // Below API 31 (or when no backdrop source provided):
-                    // 10% white tint with a soft vertical gradient and zero opaque gray
-                    drawRect(
-                        brush = Brush.verticalGradient(
+                    // Preserve surfaceColorOverride tint if supplied, otherwise clear white gradient
+                    val fallbackBrush = if (surfaceColorOverride != null) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                surfaceColorOverride.copy(alpha = (effectiveTintAlpha * 1.04f).coerceIn(0f, 0.62f)),
+                                surfaceColorOverride.copy(alpha = (effectiveTintAlpha * 0.78f).coerceIn(0f, 0.48f))
+                            )
+                        )
+                    } else {
+                        Brush.verticalGradient(
                             colors = listOf(
                                 Color.White.copy(alpha = (0.13f + brightenAlpha).coerceAtMost(0.42f)),
                                 Color.White.copy(alpha = (0.07f + brightenAlpha * 0.6f).coerceAtMost(0.32f))
                             )
                         )
-                    )
+                    }
+                    drawRect(brush = fallbackBrush)
                 }
 
                 // Subtle curved-glass inner highlight across the top 40% at ~15% white alpha

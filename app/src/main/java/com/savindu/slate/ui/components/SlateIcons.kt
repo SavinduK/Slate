@@ -89,7 +89,9 @@ enum class SlateIconType {
     EYE,
     LIST_BULLET,
     CHECK_SQUARE,
-    HEADING
+    HEADING,
+    MORE_VERT,
+    PALETTE
 }
 
 fun penTypeToIcon(penType: PenType): SlateIconType = when (penType) {
@@ -193,6 +195,8 @@ fun SlateVectorIcon(
             SlateIconType.LIST_BULLET -> drawListBullet(w, h, tint, stroke)
             SlateIconType.CHECK_SQUARE -> drawCheckSquare(w, h, tint, stroke)
             SlateIconType.HEADING -> drawHeadingH(w, h, tint, stroke)
+            SlateIconType.MORE_VERT -> drawMoreVert(w, h, tint, sw)
+            SlateIconType.PALETTE -> drawPalette(w, h, tint, stroke, sw)
         }
     }
 }
@@ -1668,6 +1672,39 @@ private fun DrawScope.drawHeadingH(w: Float, h: Float, tint: Color, stroke: Stro
         strokeWidth = stroke.width * 1.1f,
         cap = StrokeCap.Round
     )
+}
+
+private fun DrawScope.drawMoreVert(w: Float, h: Float, tint: Color, sw: Float) {
+    val r = (w * 0.075f).coerceAtLeast(sw * 0.85f)
+    val ys = floatArrayOf(0.24f, 0.50f, 0.76f)
+    for (yRatio in ys) {
+        drawCircle(
+            color = tint,
+            radius = r,
+            center = Offset(w * 0.50f, h * yRatio)
+        )
+    }
+}
+
+private fun DrawScope.drawPalette(w: Float, h: Float, tint: Color, stroke: Stroke, sw: Float) {
+    val body = Path().apply {
+        moveTo(w * 0.50f, h * 0.14f)
+        cubicTo(w * 0.24f, h * 0.14f, w * 0.14f, h * 0.34f, w * 0.14f, h * 0.52f)
+        cubicTo(w * 0.14f, h * 0.74f, w * 0.30f, h * 0.86f, w * 0.46f, h * 0.86f)
+        cubicTo(w * 0.53f, h * 0.86f, w * 0.57f, h * 0.81f, w * 0.57f, h * 0.75f)
+        cubicTo(w * 0.57f, h * 0.72f, w * 0.55f, h * 0.69f, w * 0.54f, h * 0.67f)
+        cubicTo(w * 0.53f, h * 0.64f, w * 0.56f, h * 0.60f, w * 0.61f, h * 0.60f)
+        lineTo(w * 0.70f, h * 0.60f)
+        cubicTo(w * 0.81f, h * 0.60f, w * 0.86f, h * 0.52f, w * 0.86f, h * 0.42f)
+        cubicTo(w * 0.86f, h * 0.25f, w * 0.71f, h * 0.14f, w * 0.50f, h * 0.14f)
+        close()
+    }
+    drawPath(body, tint, style = stroke)
+    val dotR = (w * 0.055f).coerceAtLeast(sw * 0.65f)
+    drawCircle(tint, radius = dotR, center = Offset(w * 0.34f, h * 0.44f))
+    drawCircle(tint, radius = dotR, center = Offset(w * 0.46f, h * 0.31f))
+    drawCircle(tint, radius = dotR, center = Offset(w * 0.65f, h * 0.34f))
+    drawCircle(tint, radius = dotR, center = Offset(w * 0.36f, h * 0.64f))
 }
 
 

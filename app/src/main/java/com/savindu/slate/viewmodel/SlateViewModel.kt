@@ -282,10 +282,10 @@ data class BoardUiState(
 
 data class NoteUiState(
     val slateId: String = "",
-    val title: String = "Untitled Note",
     val content: String = "",
     val isEditMode: Boolean = false,
     val backupEnabled: Boolean = true,
+    val noteColorArgb: Long = 0L,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val showSavedBadge: Boolean = false,
@@ -318,10 +318,10 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private val noteUndoStack = ArrayDeque<String>()
     private val noteRedoStack = ArrayDeque<String>()
     private var noteOpenDocVersion: Long = 1L
-    private var noteOpenDocTitleUpdatedAt: Long = 0L
     private var noteOpenDocFolderId: String? = null
     private var noteOpenDocFolderUpdatedAt: Long = 0L
     private var noteOpenDocNoteUpdatedAt: Long = 0L
+    private var noteOpenDocColorUpdatedAt: Long = 0L
     private var noteIsDirty = false
     private var isNoteSessionActive = false
     private var activeRequestedNoteId: String = ""
@@ -461,16 +461,16 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val latest = repository.loadSlate(currentId) ?: return
         if (latest.version <= noteOpenDocVersion && latest.updatedAt <= noteOpenDocNoteUpdatedAt) return
         noteOpenDocVersion = latest.version
-        noteOpenDocTitleUpdatedAt = latest.titleUpdatedAt
         noteOpenDocFolderId = latest.folderId
         noteOpenDocFolderUpdatedAt = latest.folderUpdatedAt
         noteOpenDocNoteUpdatedAt = latest.noteUpdatedAt
+        noteOpenDocColorUpdatedAt = latest.noteColorUpdatedAt
         _noteState.update { prev ->
             prev.copy(
-                title = latest.title,
                 content = latest.noteText,
                 updatedAt = latest.updatedAt,
-                backupEnabled = latest.backupEnabled
+                backupEnabled = latest.backupEnabled,
+                noteColorArgb = latest.noteColorArgb
             )
         }
     }
@@ -790,6 +790,21 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         showHomeToast(if (next) "Drive backup turned on" else "Drive backup turned off")
     }
 
+    fun setNoteColorFromHome(slateId: String, colorArgb: Long) {
+        viewModelScope.launch {
+            val updated = repository.setNoteCardColor(slateId, colorArgb)
+            if (updated != null) {
+                if (_noteState.value.slateId == slateId) {
+                    noteOpenDocColorUpdatedAt = updated.noteColorUpdatedAt
+                    noteOpenDocVersion = max(noteOpenDocVersion, updated.version)
+                    _noteState.update { it.copy(noteColorArgb = updated.noteColorArgb) }
+                }
+                syncEngine.onLocalSlateSaved(slateId)
+            }
+            refreshSlates()
+        }
+    }
+
     fun toggleSaveToExternalFolder(context: Context) {
         val next = !_homeState.value.saveToExternalFolder
         _homeState.update {
@@ -966,27 +981,27 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 syncEngine.onLocalSlateSaved(savedPrev.id)
             }
             val doc = repository.createNewSlate(
-                defaultTitle = "Untitled Note",
+                defaultTitle = "",
                 folderId = targetFolderId,
                 mode = SlateMode.NOTE
             )
             noteUndoStack.clear()
             noteRedoStack.clear()
             noteOpenDocVersion = doc.version
-            noteOpenDocTitleUpdatedAt = doc.titleUpdatedAt
             noteOpenDocFolderId = doc.folderId
             noteOpenDocFolderUpdatedAt = doc.folderUpdatedAt
             noteOpenDocNoteUpdatedAt = doc.noteUpdatedAt
+            noteOpenDocColorUpdatedAt = doc.noteColorUpdatedAt
             noteIsDirty = false
             isNoteSessionActive = true
             activeRequestedNoteId = doc.id
 
             _noteState.value = NoteUiState(
                 slateId = doc.id,
-                title = doc.title,
                 content = doc.noteText,
                 isEditMode = true,
                 backupEnabled = doc.backupEnabled,
+                noteColorArgb = doc.noteColorArgb,
                 canUndo = false,
                 canRedo = false,
                 showSavedBadge = false,
@@ -3266,7 +3281,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         noteRedoStack.clear()
         _noteState.value = NoteUiState(
             slateId = "",
-            title = "",
             content = "",
             isEditMode = false,
             updatedAt = 0L,
@@ -3280,7 +3294,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             }
             val existedBefore = repository.getSlateBinaryFile(slateId).exists()
             val doc = repository.loadSlate(slateId) ?: repository.createNewSlate(
-                defaultTitle = "Untitled Note",
+                defaultTitle = "",
                 mode = SlateMode.NOTE
             )
             if (!existedBefore) {
@@ -3291,20 +3305,20 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             noteUndoStack.clear()
             noteRedoStack.clear()
             noteOpenDocVersion = doc.version
-            noteOpenDocTitleUpdatedAt = doc.titleUpdatedAt
             noteOpenDocFolderId = doc.folderId
             noteOpenDocFolderUpdatedAt = doc.folderUpdatedAt
             noteOpenDocNoteUpdatedAt = doc.noteUpdatedAt
+            noteOpenDocColorUpdatedAt = doc.noteColorUpdatedAt
             noteIsDirty = false
 
             _noteState.update { prev ->
                 prev.copy(
                     slateId = doc.id,
-                    title = doc.title,
                     content = doc.noteText,
                     // Open new blank notes directly in Edit mode; open existing non-empty notes in clean View mode
                     isEditMode = doc.noteText.isBlank(),
                     backupEnabled = doc.backupEnabled,
+                    noteColorArgb = doc.noteColorArgb,
                     canUndo = false,
                     canRedo = false,
                     showSavedBadge = false,
@@ -3344,38 +3358,10 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val current = _noteState.value
         val nextEdit = editMode ?: !current.isEditMode
         if (current.isEditMode == nextEdit) return
-        val normalizedTitle = if (!nextEdit) {
-            current.title.trim().ifEmpty { "Untitled Note" }
-        } else {
-            current.title
-        }
-        _noteState.update { it.copy(isEditMode = nextEdit, title = normalizedTitle) }
+        _noteState.update { it.copy(isEditMode = nextEdit) }
         if (!nextEdit && noteIsDirty) {
             triggerImmediateNoteSave(showBadge = true)
         }
-    }
-
-    fun beginNoteTitleEdit() {
-        val current = _noteState.value
-        if (isDefaultUntitledSlateTitle(current.title)) {
-            _noteState.update { it.copy(title = "") }
-        }
-    }
-
-    fun updateNoteTitle(newTitle: String) {
-        noteOpenDocTitleUpdatedAt = System.currentTimeMillis()
-        noteIsDirty = true
-        _noteState.update { it.copy(title = newTitle) }
-        scheduleDebouncedNoteSave()
-    }
-
-    fun commitNoteTitleEdit() {
-        val current = _noteState.value
-        val clean = current.title.trim().ifEmpty { "Untitled Note" }
-        noteOpenDocTitleUpdatedAt = System.currentTimeMillis()
-        _noteState.update { it.copy(title = clean) }
-        noteIsDirty = true
-        triggerImmediateNoteSave(showBadge = true)
     }
 
     fun updateNoteContent(newContent: String) {
@@ -3492,10 +3478,10 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 val saved = repository.saveSlate(dirtyDoc, isDarkCanvas = isDark)
                 if (_noteState.value.slateId == saved.id) {
                     noteOpenDocVersion = saved.version
-                    noteOpenDocTitleUpdatedAt = saved.titleUpdatedAt
                     noteOpenDocFolderId = saved.folderId
                     noteOpenDocFolderUpdatedAt = saved.folderUpdatedAt
                     noteOpenDocNoteUpdatedAt = saved.noteUpdatedAt
+                    noteOpenDocColorUpdatedAt = saved.noteColorUpdatedAt
                 }
                 syncEngine.onLocalSlateSaved(saved.id)
             } else {
@@ -3509,28 +3495,29 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val s = _noteState.value
         if (s.slateId.isEmpty()) return
         val now = System.currentTimeMillis()
-        val cleanTitle = s.title.trim().ifEmpty { "Untitled Note" }
         val doc = SlateDocument(
             id = s.slateId,
-            title = cleanTitle,
+            title = "",
             updatedAt = now,
             version = noteOpenDocVersion,
-            titleUpdatedAt = noteOpenDocTitleUpdatedAt,
+            titleUpdatedAt = 0L,
             folderId = noteOpenDocFolderId,
             folderUpdatedAt = noteOpenDocFolderUpdatedAt,
             backupEnabled = s.backupEnabled,
             mode = SlateMode.NOTE,
             noteText = s.content,
-            noteUpdatedAt = max(noteOpenDocNoteUpdatedAt, now)
+            noteUpdatedAt = max(noteOpenDocNoteUpdatedAt, now),
+            noteColorArgb = s.noteColorArgb,
+            noteColorUpdatedAt = noteOpenDocColorUpdatedAt
         )
         val saved = repository.saveSlate(doc, isDarkCanvas = _homeState.value.darkMode)
         noteOpenDocVersion = saved.version
-        noteOpenDocTitleUpdatedAt = saved.titleUpdatedAt
         noteOpenDocFolderId = saved.folderId
         noteOpenDocFolderUpdatedAt = saved.folderUpdatedAt
         noteOpenDocNoteUpdatedAt = saved.noteUpdatedAt
+        noteOpenDocColorUpdatedAt = saved.noteColorUpdatedAt
         noteIsDirty = false
-        _noteState.update { it.copy(title = saved.title, updatedAt = saved.updatedAt) }
+        _noteState.update { it.copy(updatedAt = saved.updatedAt, noteColorArgb = saved.noteColorArgb) }
         syncEngine.onLocalSlateSaved(saved.id)
 
         if (showBadge) {
@@ -3566,6 +3553,23 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         showNoteToast(if (next) "Drive backup enabled for this note" else "Drive backup disabled for this note")
     }
 
+    fun setCurrentNoteColor(colorArgb: Long) {
+        val currentId = _noteState.value.slateId
+        if (currentId.isBlank()) return
+        val now = System.currentTimeMillis()
+        noteOpenDocColorUpdatedAt = now
+        _noteState.update { it.copy(noteColorArgb = colorArgb) }
+        viewModelScope.launch {
+            val updated = repository.setNoteCardColor(currentId, colorArgb)
+            if (updated != null && _noteState.value.slateId == currentId) {
+                noteOpenDocVersion = max(noteOpenDocVersion, updated.version)
+                noteOpenDocColorUpdatedAt = updated.noteColorUpdatedAt
+            }
+            syncEngine.onLocalSlateSaved(currentId)
+            refreshSlates()
+        }
+    }
+
     fun deleteCurrentNote(onDeleted: () -> Unit) {
         val id = _noteState.value.slateId
         if (id.isBlank()) {
@@ -3590,16 +3594,18 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         val s = _noteState.value
         return SlateDocument(
             id = s.slateId,
-            title = s.title.trim().ifEmpty { "Untitled Note" },
+            title = "",
             updatedAt = System.currentTimeMillis(),
             version = noteOpenDocVersion,
-            titleUpdatedAt = noteOpenDocTitleUpdatedAt,
+            titleUpdatedAt = 0L,
             folderId = noteOpenDocFolderId,
             folderUpdatedAt = noteOpenDocFolderUpdatedAt,
             backupEnabled = s.backupEnabled,
             mode = SlateMode.NOTE,
             noteText = s.content,
-            noteUpdatedAt = noteOpenDocNoteUpdatedAt
+            noteUpdatedAt = noteOpenDocNoteUpdatedAt,
+            noteColorArgb = s.noteColorArgb,
+            noteColorUpdatedAt = noteOpenDocColorUpdatedAt
         )
     }
 
@@ -3646,12 +3652,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         onLaunchActivityConsent: (Intent) -> Unit,
         preparingNotice: String,
         signInNeededNotice: String,
-        onReady: (shareUrl: String, noteTitle: String) -> Unit
+        onReady: (shareUrl: String) -> Unit
     ) {
         val s = _noteState.value
         if (s.isExporting || s.slateId.isBlank()) return
         val slateId = s.slateId
-        val titleSnapshot = s.title
         val drive = _homeState.value.driveSync
         if (!drive.isSignedIn) {
             if (activity != null) {
@@ -3659,7 +3664,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 pendingPostAuthAction = {
                     executeNoteEditableDriveLinkShare(
                         slateId = slateId,
-                        noteTitle = titleSnapshot,
                         activity = activity,
                         onLaunchConsent = onLaunchConsent,
                         onLaunchActivityConsent = onLaunchActivityConsent,
@@ -3675,7 +3679,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
         executeNoteEditableDriveLinkShare(
             slateId = slateId,
-            noteTitle = titleSnapshot,
             activity = activity,
             onLaunchConsent = onLaunchConsent,
             onLaunchActivityConsent = onLaunchActivityConsent,
@@ -3686,12 +3689,11 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun executeNoteEditableDriveLinkShare(
         slateId: String,
-        noteTitle: String,
         activity: Activity?,
         onLaunchConsent: (PendingIntent) -> Unit,
         onLaunchActivityConsent: (Intent) -> Unit,
         preparingNotice: String,
-        onReady: (shareUrl: String, noteTitle: String) -> Unit
+        onReady: (shareUrl: String) -> Unit
     ) {
         viewModelScope.launch {
             _noteState.update { it.copy(isExporting = true) }
@@ -3700,7 +3702,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             val result = syncEngine.createEditableShareLink(slateId)
             _noteState.update { it.copy(isExporting = false) }
             result.fold(
-                onSuccess = { url -> onReady(url, noteTitle) },
+                onSuccess = { url -> onReady(url) },
                 onFailure = { err ->
                     if (err is DriveRestClient.DriveException.AuthExpired && activity != null) {
                         val pendingPi = syncEngine.authManager.pendingResolutionIntent
@@ -3708,7 +3710,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         pendingPostAuthAction = {
                             executeNoteEditableDriveLinkShare(
                                 slateId = slateId,
-                                noteTitle = noteTitle,
                                 activity = activity,
                                 onLaunchConsent = onLaunchConsent,
                                 onLaunchActivityConsent = onLaunchActivityConsent,

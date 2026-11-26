@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -102,6 +103,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.savindu.slate.data.SlateRepository
+import com.savindu.slate.model.NoteCardColorOptions
 import com.savindu.slate.model.SlateFolder
 import com.savindu.slate.model.SlateMode
 import com.savindu.slate.model.SlateSummary
@@ -121,6 +123,9 @@ import com.savindu.slate.ui.theme.LocalSlatePalette
 import com.savindu.slate.viewmodel.HomeUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -149,6 +154,7 @@ fun HomeScreen(
     onSyncNow: () -> Unit,
     onSignOutDrive: () -> Unit,
     onToggleSlateBackup: (String) -> Unit = {},
+    onChangeSlateColor: (String, Long) -> Unit = { _, _ -> },
     onToggleSaveToExternalFolder: () -> Unit = {},
     onOpenSharedDriveLink: (String) -> Unit = {}
 ) {
@@ -162,6 +168,7 @@ fun HomeScreen(
     var contextMenuSlate by remember { mutableStateOf<SlateSummary?>(null) }
     var renameDialogSlate by remember { mutableStateOf<SlateSummary?>(null) }
     var moveDialogSlate by remember { mutableStateOf<SlateSummary?>(null) }
+    var colorPickerSlate by remember { mutableStateOf<SlateSummary?>(null) }
 
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var createFolderParentId by remember { mutableStateOf<String?>(null) }
@@ -177,6 +184,7 @@ fun HomeScreen(
         contextMenuSlate != null ||
         renameDialogSlate != null ||
         moveDialogSlate != null ||
+        colorPickerSlate != null ||
         showCreateFolderDialog ||
         showManageFoldersDialog ||
         showOpenSharedLinkDialog ||
@@ -186,6 +194,7 @@ fun HomeScreen(
 
     BackHandler(enabled = hasModalOverlay || uiState.currentFolderId != null || uiState.showUnfiledOnly) {
         when {
+            colorPickerSlate != null -> colorPickerSlate = null
             moveDialogSlate != null -> moveDialogSlate = null
             moveDialogFolder != null -> moveDialogFolder = null
             renameDialogSlate != null -> renameDialogSlate = null
@@ -424,7 +433,10 @@ fun HomeScreen(
                             ) {
                                 items(
                                     items = displayedSlates,
-                                    key = { it.id }
+                                    key = { it.id },
+                                    span = { slate ->
+                                        GridItemSpan(if (slate.mode == SlateMode.NOTE) maxLineSpan else 1)
+                                    }
                                 ) { slate ->
                                     SlateGridGlassCard(
                                         slate = slate,
@@ -821,14 +833,29 @@ fun HomeScreen(
                                 .padding(20.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = targetSlate.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            if (targetSlate.mode != SlateMode.NOTE) {
+                                Text(
+                                    text = targetSlate.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            if (targetSlate.mode == SlateMode.NOTE) {
+                                GlassContextActionPill(
+                                    icon = SlateIconType.PALETTE,
+                                    label = stringResource(R.string.change_note_color),
+                                    tint = palette.textPrimary,
+                                    testTag = "context_change_color_button",
+                                    onClick = {
+                                        contextMenuSlate = null
+                                        colorPickerSlate = targetSlate
+                                    }
+                                )
+                            }
 
                             GlassContextActionPill(
                                 icon = SlateIconType.FOLDER_MOVE,
@@ -841,16 +868,18 @@ fun HomeScreen(
                                 }
                             )
 
-                            GlassContextActionPill(
-                                icon = SlateIconType.EDIT,
-                                label = stringResource(R.string.rename_slate),
-                                tint = palette.textPrimary,
-                                testTag = "context_rename_button",
-                                onClick = {
-                                    contextMenuSlate = null
-                                    renameDialogSlate = targetSlate
-                                }
-                            )
+                            if (targetSlate.mode != SlateMode.NOTE) {
+                                GlassContextActionPill(
+                                    icon = SlateIconType.EDIT,
+                                    label = stringResource(R.string.rename_slate),
+                                    tint = palette.textPrimary,
+                                    testTag = "context_rename_button",
+                                    onClick = {
+                                        contextMenuSlate = null
+                                        renameDialogSlate = targetSlate
+                                    }
+                                )
+                            }
 
                             GlassContextActionPill(
                                 icon = if (targetSlate.backupEnabled) SlateIconType.CLOUD_OFF else SlateIconType.CLOUD_DONE,
@@ -883,6 +912,19 @@ fun HomeScreen(
                     }
                 }
             }
+
+            // 4-color. Text Note Card Color Picker Dialog
+            NoteColorPickerGlassDialog(
+                slate = colorPickerSlate,
+                onDismiss = { colorPickerSlate = null },
+                onSelectColor = { colorArgb ->
+                    val target = colorPickerSlate
+                    colorPickerSlate = null
+                    if (target != null) {
+                        onChangeSlateColor(target.id, colorArgb)
+                    }
+                }
+            )
 
             // 4a. Slide-Out Left Horizontal Liquid Glass Folder Drawer
             val drawerBreadcrumbs = remember(uiState.folders, uiState.currentFolderId) {
@@ -1022,7 +1064,11 @@ fun HomeScreen(
 
             MoveToFolderGlassDialog(
                 visible = moveDialogSlate != null,
-                itemTitle = moveDialogSlate?.title.orEmpty(),
+                itemTitle = if (moveDialogSlate?.mode == SlateMode.NOTE) {
+                    stringResource(R.string.note_badge_label)
+                } else {
+                    moveDialogSlate?.title.orEmpty()
+                },
                 allFolders = uiState.folders,
                 currentAssignedFolderId = moveDialogSlate?.folderId,
                 excludedSubtreeRootFolderId = null,
@@ -1422,13 +1468,137 @@ private fun SlateGridGlassCard(
         label = "slateCardBrighten"
     )
 
-    val thumbnail by produceState<Bitmap?>(initialValue = null, slate.id, slate.updatedAt, slate.mode) {
-        value = if (slate.mode == SlateMode.NOTE) {
-            null
+    if (slate.mode == SlateMode.NOTE) {
+        val noteCardShape = RoundedCornerShape(24.dp)
+        val noteSurfaceTint = if (slate.noteColorArgb != 0L) {
+            Color(slate.noteColorArgb).copy(alpha = if (palette.isDark) 0.36f else 0.50f)
         } else {
-            withContext(Dispatchers.IO) {
-                repository.getThumbnailBitmapSync(slate.id)
+            null
+        }
+        val formattedDate = remember(slate.updatedAt) {
+            SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(Date(slate.updatedAt))
+        }
+        val snippet = slate.notePreview.trim()
+
+        Column(
+            modifier = Modifier
+                .testTag("slate_card_${slate.id}")
+                .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .liquidGlass(
+                    shape = noteCardShape,
+                    brightenAlpha = pressBrighten,
+                    surfaceColorOverride = noteSurfaceTint
+                )
+                .pointerInput(slate.id) {
+                    detectTapGestures(
+                        onPress = {
+                            pressed = true
+                            tryAwaitRelease()
+                            pressed = false
+                        },
+                        onTap = { onClick() },
+                        onLongPress = { onLongPress() }
+                    )
+                }
+                .padding(start = 18.dp, top = 8.dp, end = 6.dp, bottom = 12.dp)
+        ) {
+            // Top row: full-width body snippet (up to 3 lines, truncating with ellipsis) + 3-dot menu button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = snippet.ifEmpty { stringResource(R.string.note_empty_preview) },
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 16.sp,
+                        lineHeight = 23.sp,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    color = if (snippet.isNotEmpty()) {
+                        palette.textPrimary
+                    } else {
+                        palette.textSecondary.copy(alpha = 0.75f)
+                    },
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 8.dp, end = 4.dp)
+                        .testTag("note_card_preview_${slate.id}")
+                )
+
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onLongPress)
+                        .testTag("note_card_menu_button_${slate.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SlateVectorIcon(
+                        icon = SlateIconType.MORE_VERT,
+                        contentDescription = stringResource(R.string.note_card_menu_desc),
+                        size = 18.dp,
+                        tint = palette.textPrimary.copy(alpha = 0.72f)
+                    )
+                }
             }
+
+            // Bottom row: discreet backup status toggle at start + "MMM dd, yyyy" date at bottom-right
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                        .clip(CircleShape)
+                        .clickable { onToggleBackup() }
+                        .padding(4.dp)
+                        .testTag("slate_card_backup_toggle_${slate.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SlateVectorIcon(
+                        icon = if (slate.backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
+                        contentDescription = if (slate.backupEnabled) {
+                            stringResource(R.string.backup_status_on)
+                        } else {
+                            stringResource(R.string.backup_status_off)
+                        },
+                        size = 14.dp,
+                        tint = if (slate.backupEnabled) {
+                            palette.textSecondary.copy(alpha = 0.75f)
+                        } else {
+                            Color(0xFFF43F5E)
+                        }
+                    )
+                }
+
+                Text(
+                    text = formattedDate,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    color = palette.textSecondary.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    modifier = Modifier.testTag("note_card_date_${slate.id}")
+                )
+            }
+        }
+        return
+    }
+
+    val thumbnail by produceState<Bitmap?>(initialValue = null, slate.id, slate.updatedAt, slate.mode) {
+        value = withContext(Dispatchers.IO) {
+            repository.getThumbnailBitmapSync(slate.id)
         }
     }
 
@@ -1469,7 +1639,7 @@ private fun SlateGridGlassCard(
             }
             .padding(12.dp)
     ) {
-        // Preview Canvas Window inside the glass card
+        // Preview Canvas Window inside the glass card (top 100% viewport crop)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1483,102 +1653,31 @@ private fun SlateGridGlassCard(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            if (slate.mode == SlateMode.NOTE) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val lineColor = palette.textSecondary.copy(alpha = 0.10f)
-                    val step = 22.dp.toPx()
-                    var y = 34.dp.toPx()
-                    while (y < size.height - 10.dp.toPx()) {
-                        drawLine(
-                            color = lineColor,
-                            start = Offset(12.dp.toPx(), y),
-                            end = Offset(size.width - 12.dp.toPx(), y),
-                            strokeWidth = 1.dp.toPx()
-                        )
-                        y += step
-                    }
-                }
-
-                val snippet = slate.notePreview.trim()
-                if (snippet.isNotEmpty()) {
-                    Text(
-                        text = snippet,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        ),
-                        color = palette.textSecondary,
-                        maxLines = 5,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .fillMaxSize()
-                            .padding(start = 12.dp, end = 12.dp, top = 36.dp, bottom = 10.dp)
-                    )
-                } else {
-                    SlateVectorIcon(
-                        icon = SlateIconType.NOTE_TEXT,
-                        contentDescription = null,
-                        size = 34.dp,
-                        tint = palette.iconTint.copy(alpha = 0.28f)
-                    )
-                }
-
-                // Subtle "Note" mode pill at top-start
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(7.dp)
-                        .clip(CircleShape)
-                        .background(palette.accentGlow.copy(alpha = if (palette.isDark) 0.26f else 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    SlateVectorIcon(
-                        icon = SlateIconType.NOTE_TEXT,
-                        contentDescription = null,
-                        size = 11.dp,
-                        tint = palette.accentGlow
-                    )
-                    Text(
-                        text = stringResource(R.string.note_badge_label),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = palette.textPrimary
-                    )
-                }
+            val bmp = thumbnail
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = slate.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
             } else {
-                val bmp = thumbnail
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = slate.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(6.dp)
-                    )
-                } else {
-                    Canvas(modifier = Modifier.size(44.dp)) {
-                        val c = palette.iconTint.copy(alpha = 0.25f)
-                        val path = Path().apply {
-                            moveTo(size.width * 0.15f, size.height * 0.70f)
-                            quadraticTo(
-                                size.width * 0.45f,
-                                size.height * 0.20f,
-                                size.width * 0.85f,
-                                size.height * 0.50f
-                            )
-                        }
-                        drawPath(
-                            path = path,
-                            color = c,
-                            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                Canvas(modifier = Modifier.size(44.dp)) {
+                    val c = palette.iconTint.copy(alpha = 0.25f)
+                    val path = Path().apply {
+                        moveTo(size.width * 0.15f, size.height * 0.70f)
+                        quadraticTo(
+                            size.width * 0.45f,
+                            size.height * 0.20f,
+                            size.width * 0.85f,
+                            size.height * 0.50f
                         )
                     }
+                    drawPath(
+                        path = path,
+                        color = c,
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                    )
                 }
             }
 
@@ -1624,6 +1723,120 @@ private fun SlateGridGlassCard(
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
+    }
+}
+
+@Composable
+private fun NoteColorPickerGlassDialog(
+    slate: SlateSummary?,
+    onDismiss: () -> Unit,
+    onSelectColor: (Long) -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    AnimatedVisibility(
+        visible = slate != null,
+        enter = fadeIn() + scaleIn(
+            initialScale = 0.90f,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+        ),
+        exit = fadeOut() + scaleOut(targetScale = 0.92f)
+    ) {
+        if (slate != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.10f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 264.dp, max = 330.dp)
+                        .liquidGlass(shape = RoundedCornerShape(32.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .padding(22.dp)
+                        .testTag("note_color_picker_dialog"),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.note_color_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary
+                    )
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        NoteCardColorOptions.chunked(4).forEach { rowColors ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
+                            ) {
+                                rowColors.forEach { colorArgb ->
+                                    val isSelected = slate.noteColorArgb == colorArgb
+                                    val swatchColor = if (colorArgb == 0L) {
+                                        palette.glassTint.copy(alpha = 0.35f)
+                                    } else {
+                                        Color(colorArgb).copy(alpha = 0.85f)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .testTag("note_color_option_$colorArgb")
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchColor)
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) palette.textPrimary else Color.White.copy(alpha = 0.60f),
+                                                shape = CircleShape
+                                            )
+                                            .clickable { onSelectColor(colorArgb) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSelected) {
+                                            SlateVectorIcon(
+                                                icon = SlateIconType.CHECK,
+                                                contentDescription = null,
+                                                size = 18.dp,
+                                                tint = if (colorArgb == 0L) palette.textPrimary else Color(0xFF1A1F2C)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        GlassPillButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("note_color_cancel_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cancel),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

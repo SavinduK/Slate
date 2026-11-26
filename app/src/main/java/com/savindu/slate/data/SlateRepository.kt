@@ -63,6 +63,7 @@ class SlateRepository(private val context: Context) {
     private val disabledBackupIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private val noteDocsFile = File(context.filesDir, "note_docs.bin")
     private val notePreviews = java.util.Collections.synchronizedMap(HashMap<String, String>())
+    private val noteCardColors = java.util.Collections.synchronizedMap(HashMap<String, Long>())
     private val externalDir: File? = try {
         context.getExternalFilesDir("Slates")?.apply { mkdirs() }
     } catch (_: Exception) {
@@ -87,12 +88,28 @@ class SlateRepository(private val context: Context) {
         try {
             if (noteDocsFile.exists()) {
                 DataInputStream(BufferedInputStream(FileInputStream(noteDocsFile))).use { inp ->
-                    val count = inp.readInt().coerceIn(0, 10000)
-                    repeat(count) {
-                        val id = inp.readUTF()
-                        val preview = inp.readUTF()
-                        if (id.isNotBlank()) {
-                            notePreviews[id] = preview
+                    val firstInt = inp.readInt()
+                    if (firstInt == NOTE_DOCS_MAGIC_V2) {
+                        val count = inp.readInt().coerceIn(0, 10000)
+                        repeat(count) {
+                            val id = inp.readUTF()
+                            val preview = inp.readUTF()
+                            val colorArgb = inp.readLong()
+                            if (id.isNotBlank()) {
+                                notePreviews[id] = preview
+                                if (colorArgb != 0L) {
+                                    noteCardColors[id] = colorArgb
+                                }
+                            }
+                        }
+                    } else {
+                        val count = firstInt.coerceIn(0, 10000)
+                        repeat(count) {
+                            val id = inp.readUTF()
+                            val preview = inp.readUTF()
+                            if (id.isNotBlank()) {
+                                notePreviews[id] = preview
+                            }
                         }
                     }
                 }
@@ -117,6 +134,8 @@ class SlateRepository(private val context: Context) {
         private const val FORMAT_VERSION_V7 = 7
         private const val FORMAT_VERSION_V8 = 8
         private const val FORMAT_VERSION_V9 = 9
+        private const val FORMAT_VERSION_V10 = 10
+        private const val NOTE_DOCS_MAGIC_V2 = -0x534E4F54
         private const val PREFS_MAGIC = 0x53505246 // "SPRF"
         private const val FOLDERS_MAGIC = 0x53464C44 // "SFLD"
         private const val FOLDERS_VERSION = 1
@@ -167,7 +186,7 @@ class SlateRepository(private val context: Context) {
 
         private fun writeDocumentStream(out: DataOutputStream, doc: SlateDocument) {
             out.writeInt(MAGIC)
-            out.writeInt(FORMAT_VERSION_V9)
+            out.writeInt(FORMAT_VERSION_V10)
             out.writeUTF(doc.id)
             out.writeUTF(doc.title)
             out.writeLong(doc.updatedAt)
@@ -279,12 +298,16 @@ class SlateRepository(private val context: Context) {
             out.writeInt(noteBytes.size)
             out.write(noteBytes)
             out.writeLong(doc.noteUpdatedAt)
+
+            // V10 Text Note Card Color Trailer
+            out.writeLong(doc.noteColorArgb)
+            out.writeLong(doc.noteColorUpdatedAt)
         }
 
         private fun readDocumentStream(inp: DataInputStream): SlateDocument? {
             if (inp.readInt() != MAGIC) return null
             val formatVersion = inp.readInt()
-            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V9) return null
+            if (formatVersion !in FORMAT_VERSION_V1..FORMAT_VERSION_V10) return null
 
             val docId = inp.readUTF()
             val title = inp.readUTF()
@@ -524,6 +547,18 @@ class SlateRepository(private val context: Context) {
                 }
             }
 
+            var noteColorArgb = 0L
+            var noteColorUpdatedAt = 0L
+            if (formatVersion >= FORMAT_VERSION_V10) {
+                try {
+                    noteColorArgb = inp.readLong()
+                    noteColorUpdatedAt = inp.readLong()
+                } catch (_: Exception) {
+                    noteColorArgb = 0L
+                    noteColorUpdatedAt = 0L
+                }
+            }
+
             return SlateDocument(
                 id = docId,
                 title = title,
@@ -542,7 +577,9 @@ class SlateRepository(private val context: Context) {
                 backupEnabled = backupEnabled,
                 mode = docMode,
                 noteText = noteText,
-                noteUpdatedAt = noteUpdatedAt
+                noteUpdatedAt = noteUpdatedAt,
+                noteColorArgb = noteColorArgb,
+                noteColorUpdatedAt = noteColorUpdatedAt
             )
         }
 
@@ -1066,6 +1103,7 @@ class SlateRepository(private val context: Context) {
                 val updatedAt = inp.readLong()
                 val strokeCount = inp.readInt()
                 val notePreview = notePreviews[id]
+                val noteColor = noteCardColors[id] ?: 0L
                 SlateSummary(
                     id = id,
                     title = title,
@@ -1073,7 +1111,8 @@ class SlateRepository(private val context: Context) {
                     strokeCount = strokeCount,
                     backupEnabled = !disabledBackupIds.contains(id),
                     mode = if (notePreview != null) SlateMode.NOTE else SlateMode.CANVAS,
-                    notePreview = notePreview.orEmpty()
+                    notePreview = notePreview.orEmpty(),
+                    noteColorArgb = noteColor
                 )
             }
         } catch (_: Exception) {
@@ -1086,7 +1125,7 @@ class SlateRepository(private val context: Context) {
     private fun extractNotePreviewSnippet(text: String): String {
         return text.trim()
             .replace(Regex("\\r\\n?"), "\n")
-            .take(220)
+            .take(320)
     }
 
     private fun saveNotePreviewsUnlocked() {
@@ -1094,14 +1133,52 @@ class SlateRepository(private val context: Context) {
             val tmp = File(context.filesDir, "note_docs.tmp")
             DataOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { out ->
                 val snapshot = synchronized(notePreviews) { notePreviews.toMap() }
+                val colorSnapshot = synchronized(noteCardColors) { noteCardColors.toMap() }
+                out.writeInt(NOTE_DOCS_MAGIC_V2)
                 out.writeInt(snapshot.size)
                 for ((id, preview) in snapshot) {
                     out.writeUTF(id)
                     out.writeUTF(preview)
+                    out.writeLong(colorSnapshot[id] ?: 0L)
                 }
             }
             tmp.renameTo(noteDocsFile)
         } catch (_: Exception) {
+        }
+    }
+
+    suspend fun setNoteCardColor(slateId: String, colorArgb: Long): SlateDocument? = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            val doc = loadSlateUnlocked(slateId) ?: return@withLock null
+            val now = max(doc.updatedAt + 1L, System.currentTimeMillis())
+            val updated = doc.copy(
+                noteColorArgb = colorArgb,
+                noteColorUpdatedAt = now,
+                updatedAt = now,
+                version = doc.version + 1L
+            )
+            writeSlateBinaryOnlyUnlocked(updated)
+            if (updated.mode == SlateMode.NOTE) {
+                notePreviews.putIfAbsent(slateId, extractNotePreviewSnippet(updated.noteText))
+                if (colorArgb != 0L) {
+                    noteCardColors[slateId] = colorArgb
+                } else {
+                    noteCardColors.remove(slateId)
+                }
+                saveNotePreviewsUnlocked()
+            }
+            try {
+                val prefs = loadPreferencesUnlocked()
+                if (prefs.saveToExternalFolder && externalDir != null) {
+                    val canonicalTarget = File(slatesDir, slateDriveFileName(updated.id))
+                    if (canonicalTarget.exists()) {
+                        canonicalTarget.copyTo(File(externalDir, canonicalTarget.name), overwrite = true)
+                        canonicalTarget.copyTo(File(externalDir, "${updated.id}.slate"), overwrite = true)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            updated
         }
     }
 
@@ -1200,7 +1277,7 @@ class SlateRepository(private val context: Context) {
     ): SlateDocument =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            val resolvedTitle = defaultTitle ?: if (mode == SlateMode.NOTE) "Untitled Note" else "Untitled Slate"
+            val resolvedTitle = if (mode == SlateMode.NOTE) "" else (defaultTitle ?: "Untitled Slate")
             val doc = SlateDocument(
                 id = UUID.randomUUID().toString(),
                 title = resolvedTitle,
@@ -1368,6 +1445,15 @@ class SlateRepository(private val context: Context) {
                     else -> max(prevDoc.noteUpdatedAt, hashedDoc.noteUpdatedAt)
                 }
 
+                val (resolvedNoteColor, resolvedNoteColorTs) = when {
+                    hashedDoc.noteColorUpdatedAt > (prevDoc?.noteColorUpdatedAt ?: 0L) ->
+                        hashedDoc.noteColorArgb to hashedDoc.noteColorUpdatedAt
+                    prevDoc != null && prevDoc.noteColorUpdatedAt > 0L ->
+                        prevDoc.noteColorArgb to prevDoc.noteColorUpdatedAt
+                    else ->
+                        hashedDoc.noteColorArgb to max(hashedDoc.noteColorUpdatedAt, prevDoc?.noteColorUpdatedAt ?: 0L)
+                }
+
                 hashedDoc.copy(
                     updatedAt = now,
                     strokes = activeStrokes,
@@ -1383,7 +1469,9 @@ class SlateRepository(private val context: Context) {
                     templateUpdatedAt = resolvedTemplateTs,
                     mode = resolvedMode,
                     noteText = hashedDoc.noteText,
-                    noteUpdatedAt = nextNoteTs
+                    noteUpdatedAt = nextNoteTs,
+                    noteColorArgb = resolvedNoteColor,
+                    noteColorUpdatedAt = resolvedNoteColorTs
                 )
             }
 
@@ -1428,8 +1516,14 @@ class SlateRepository(private val context: Context) {
 
             if (docToWrite.mode == SlateMode.NOTE) {
                 notePreviews[docToWrite.id] = extractNotePreviewSnippet(docToWrite.noteText)
+                if (docToWrite.noteColorArgb != 0L) {
+                    noteCardColors[docToWrite.id] = docToWrite.noteColorArgb
+                } else {
+                    noteCardColors.remove(docToWrite.id)
+                }
             } else {
                 notePreviews.remove(docToWrite.id)
+                noteCardColors.remove(docToWrite.id)
             }
             saveNotePreviewsUnlocked()
 
@@ -1543,14 +1637,19 @@ class SlateRepository(private val context: Context) {
                 null
             }
             val bgColor = if (isDarkCanvas) 0xFF161B26.toInt() else 0xFFF7F8FA.toInt()
+            // Capture the exact top-left viewport visible when opening the slate at 100% zoom (1f)
+            val viewW = context.resources.displayMetrics.widthPixels.toFloat().coerceIn(900f, 1440f)
+            val viewH = viewW / 1.22f
+            val topPreviewBounds = androidx.compose.ui.geometry.Rect(0f, 0f, viewW, viewH)
             val bmp = StrokeRenderer.renderDocumentToBitmap(
                 document = doc,
                 imageLookup = { getImageBitmapSync(it) },
-                maxDimensionPx = 420,
-                paddingWorld = 48f,
+                maxDimensionPx = 560,
+                paddingWorld = 0f,
                 solidBackgroundColorArgb = bgColor,
                 isDarkCanvas = isDarkCanvas,
-                customTypeface = typeface
+                customTypeface = typeface,
+                fixedWorldBounds = topPreviewBounds
             )
             FileOutputStream(canonicalThumb).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 85, fos)
@@ -1572,10 +1671,10 @@ class SlateRepository(private val context: Context) {
         val doc = loadSlate(id) ?: return
         val prefs = loadPreferences()
         val now = System.currentTimeMillis()
-        val fallbackTitle = if (doc.mode == SlateMode.NOTE) "Untitled Note" else "Untitled Slate"
+        val resolvedTitle = if (doc.mode == SlateMode.NOTE) "" else newTitle.trim().ifEmpty { "Untitled Slate" }
         saveSlate(
             doc.copy(
-                title = newTitle.trim().ifEmpty { fallbackTitle },
+                title = resolvedTitle,
                 updatedAt = now,
                 titleUpdatedAt = now
             ),
@@ -1593,7 +1692,9 @@ class SlateRepository(private val context: Context) {
 
             disabledBackupIds.remove(id)
             saveDisabledBackupIdsUnlocked()
-            if (notePreviews.remove(id) != null) {
+            val removedPreview = notePreviews.remove(id) != null
+            val removedColor = noteCardColors.remove(id) != null
+            if (removedPreview || removedColor) {
                 saveNotePreviewsUnlocked()
             }
 
@@ -1799,7 +1900,12 @@ class SlateRepository(private val context: Context) {
                         if (imgFile.exists() && imgFile.length() > 0L) imgFile.readBytes() else null
                     }
                 }
-                val safeStem = SlateExportManager.sanitizeExportFileStem(document.title, "slate_note")
+                val rawStem = if (document.mode == SlateMode.NOTE) {
+                    document.noteText.trim().lines().firstOrNull { it.isNotBlank() } ?: "text_note"
+                } else {
+                    document.title
+                }
+                val safeStem = SlateExportManager.sanitizeExportFileStem(rawStem, "slate_note")
                 SlateExportManager.exportBytesToShareUri(
                     context = context,
                     bytes = bundleBytes,
@@ -1822,7 +1928,12 @@ class SlateRepository(private val context: Context) {
         try {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
             exportDir.listFiles()?.forEach { it.delete() }
-            val safeStem = SlateExportManager.sanitizeExportFileStem(document.title, "slate_note")
+            val rawStem = if (document.mode == SlateMode.NOTE) {
+                document.noteText.trim().lines().firstOrNull { it.isNotBlank() } ?: "text_note"
+            } else {
+                document.title
+            }
+            val safeStem = SlateExportManager.sanitizeExportFileStem(rawStem, "slate_note")
             val outFile = File(exportDir, "$safeStem.pdf")
             SlateExportManager.renderDocumentToA4PdfFile(
                 context = context,

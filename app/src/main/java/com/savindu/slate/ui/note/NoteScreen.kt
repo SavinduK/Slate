@@ -39,7 +39,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -56,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -68,7 +66,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -115,8 +112,6 @@ fun NoteScreen(
     var bodyFieldValue by remember(slateId) {
         mutableStateOf(TextFieldValue(uiState.content, TextRange(uiState.content.length)))
     }
-
-    var hadTitleFocus by remember(slateId, uiState.isEditMode) { mutableStateOf(false) }
 
     // Keep TextFieldValue synced with ViewModel on initial load, undo/redo, or checklist toggle
     LaunchedEffect(slateId, uiState.slateId, uiState.content) {
@@ -231,93 +226,28 @@ fun NoteScreen(
                         ),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    val noteCardTint = if (uiState.noteColorArgb != 0L) {
+                        Color(uiState.noteColorArgb).copy(alpha = if (palette.isDark) 0.14f else 0.22f)
+                    } else {
+                        Color.Transparent
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = 680.dp)
                             .clip(RoundedCornerShape(28.dp))
                             .background(palette.canvasBackground.copy(alpha = if (palette.isDark) 0.90f else 0.94f))
+                            .background(noteCardTint)
                             .border(
                                 width = 1.dp,
-                                color = Color.White.copy(alpha = if (palette.isDark) 0.12f else 0.60f),
+                                color = Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.62f),
                                 shape = RoundedCornerShape(28.dp)
                             )
                             .padding(horizontal = 20.dp, vertical = 22.dp)
                     ) {
-                        if (uiState.isEditMode) {
-                            BasicTextField(
-                                value = uiState.title,
-                                onValueChange = { viewModel.updateNoteTitle(it) },
-                                textStyle = MaterialTheme.typography.headlineMedium.copy(
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary
-                                ),
-                                cursorBrush = SolidColor(palette.accentGlow),
-                                singleLine = false,
-                                maxLines = 3,
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.Sentences,
-                                    imeAction = ImeAction.Next
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onNext = {
-                                        viewModel.commitNoteTitleEdit()
-                                        try {
-                                            bodyFocusRequester.requestFocus()
-                                        } catch (_: IllegalStateException) {
-                                        }
-                                    }
-                                ),
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (uiState.title.isEmpty()) {
-                                            Text(
-                                                text = stringResource(R.string.note_title_placeholder),
-                                                style = MaterialTheme.typography.headlineMedium.copy(
-                                                    fontSize = 24.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                ),
-                                                color = palette.textSecondary.copy(alpha = 0.50f)
-                                            )
-                                        }
-                                        inner()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { focusState ->
-                                        if (focusState.isFocused) {
-                                            hadTitleFocus = true
-                                            viewModel.beginNoteTitleEdit()
-                                        } else if (hadTitleFocus) {
-                                            hadTitleFocus = false
-                                            viewModel.commitNoteTitleEdit()
-                                        }
-                                    }
-                                    .testTag("note_title_input")
-                            )
-                        } else {
-                                Text(
-                                    text = uiState.title.ifBlank { stringResource(R.string.untitled_note) },
-                                    style = MaterialTheme.typography.headlineMedium.copy(
-                                        fontSize = 24.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = palette.textPrimary,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            viewModel.toggleNoteEditMode(true)
-                                        }
-                                        .testTag("note_title_display")
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            // Compact metadata strip (word/char count & last modified)
-                            Row(
+                        // Compact metadata strip (word/char count & last modified)
+                        Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)

@@ -1118,15 +1118,18 @@ object StrokeRenderer {
         paddingWorld: Float,
         solidBackgroundColorArgb: Int?, // null = transparent PNG
         isDarkCanvas: Boolean,
-        customTypeface: Typeface? = null
+        customTypeface: Typeface? = null,
+        fixedWorldBounds: Rect? = null
     ): Bitmap {
-        val rawBounds = document.contentBounds() ?: Rect(0f, 0f, 800f, 600f)
-        val padded = Rect(
-            rawBounds.left - paddingWorld,
-            rawBounds.top - paddingWorld,
-            rawBounds.right + paddingWorld,
-            rawBounds.bottom + paddingWorld
-        )
+        val padded = fixedWorldBounds ?: run {
+            val rawBounds = document.contentBounds() ?: Rect(0f, 0f, 800f, 600f)
+            Rect(
+                rawBounds.left - paddingWorld,
+                rawBounds.top - paddingWorld,
+                rawBounds.right + paddingWorld,
+                rawBounds.bottom + paddingWorld
+            )
+        }
         val worldW = max(120f, padded.width)
         val worldH = max(120f, padded.height)
 

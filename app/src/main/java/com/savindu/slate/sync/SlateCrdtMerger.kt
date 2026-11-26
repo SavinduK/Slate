@@ -172,6 +172,15 @@ object SlateCrdtMerger {
         val mergedNoteText = if (chooseRemoteNoteText) remote.noteText else local.noteText
         val mergedNoteUpdatedAt = max(local.noteUpdatedAt, remote.noteUpdatedAt)
 
+        // 9. Merge Text Note Card Color (LWW by noteColorUpdatedAt with deterministic tie-breaker)
+        val chooseRemoteNoteColor = when {
+            remote.noteColorUpdatedAt > local.noteColorUpdatedAt -> true
+            remote.noteColorUpdatedAt < local.noteColorUpdatedAt -> false
+            else -> remote.noteColorArgb > local.noteColorArgb
+        }
+        val mergedNoteColor = if (chooseRemoteNoteColor) remote.noteColorArgb else local.noteColorArgb
+        val mergedNoteColorUpdatedAt = max(local.noteColorUpdatedAt, remote.noteColorUpdatedAt)
+
         val mergedVersion = max(local.version, remote.version) + 1L
         val mergedUpdatedAt = max(local.updatedAt, remote.updatedAt)
 
@@ -193,7 +202,9 @@ object SlateCrdtMerger {
             backupEnabled = local.backupEnabled,
             mode = mergedMode,
             noteText = mergedNoteText,
-            noteUpdatedAt = mergedNoteUpdatedAt
+            noteUpdatedAt = mergedNoteUpdatedAt,
+            noteColorArgb = mergedNoteColor,
+            noteColorUpdatedAt = mergedNoteColorUpdatedAt
         )
     }
 
@@ -232,6 +243,7 @@ object SlateCrdtMerger {
         if (a.title != b.title) return true
         if (a.mode != b.mode) return true
         if (a.noteText != b.noteText) return true
+        if (a.noteColorArgb != b.noteColorArgb) return true
         if (a.folderId != b.folderId) return true
         if (a.pageTemplate != b.pageTemplate) return true
         if (a.strokes.size != b.strokes.size) return true

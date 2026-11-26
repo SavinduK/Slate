@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.savindu.slate.model.NoteCardColorOptions
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.liquidGlass
@@ -72,7 +73,8 @@ fun NoteSettingsGlassPopover(
     val palette = LocalSlatePalette.current
     val preparingLinkNotice = stringResource(R.string.share_link_creating)
     val signInNeededNotice = stringResource(R.string.share_link_sign_in_needed)
-    val shareLinkBodyTemplate = stringResource(R.string.share_link_body_template)
+    val shareLinkBodyTemplate = stringResource(R.string.share_note_link_body_template)
+    val noteLabel = stringResource(R.string.note_badge_label)
     val copiedNotice = stringResource(R.string.note_copied_text)
     val solidBgArgb = palette.canvasBackground.toArgb()
 
@@ -118,20 +120,11 @@ fun NoteSettingsGlassPopover(
                 testTag = "note_share_text_button",
                 onClick = {
                     onDismiss()
-                    val plainPayload = buildString {
-                        val t = uiState.title.trim()
-                        if (t.isNotEmpty()) append(t)
-                        if (uiState.content.isNotBlank()) {
-                            if (isNotEmpty()) append("\n\n")
-                            append(uiState.content)
-                        }
-                    }
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, uiState.title)
-                        putExtra(Intent.EXTRA_TEXT, plainPayload)
+                        putExtra(Intent.EXTRA_TEXT, uiState.content)
                     }
-                    context.startActivity(Intent.createChooser(shareIntent, uiState.title))
+                    context.startActivity(Intent.createChooser(shareIntent, null))
                 }
             )
 
@@ -141,15 +134,7 @@ fun NoteSettingsGlassPopover(
                 testTag = "note_copy_text_button",
                 onClick = {
                     val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    val fullText = buildString {
-                        val t = uiState.title.trim()
-                        if (t.isNotEmpty()) append(t)
-                        if (uiState.content.isNotBlank()) {
-                            if (isNotEmpty()) append("\n\n")
-                            append(uiState.content)
-                        }
-                    }
-                    cb?.setPrimaryClip(ClipData.newPlainText(uiState.title, fullText))
+                    cb?.setPrimaryClip(ClipData.newPlainText(noteLabel, uiState.content))
                     onDismiss()
                     viewModel.showNoteToast(copiedNotice)
                 }
@@ -204,11 +189,11 @@ fun NoteSettingsGlassPopover(
                         onLaunchActivityConsent = onLaunchDriveActivityConsent,
                         preparingNotice = preparingLinkNotice,
                         signInNeededNotice = signInNeededNotice
-                    ) { shareUrl, noteTitle ->
-                        val body = String.format(shareLinkBodyTemplate, noteTitle, shareUrl)
+                    ) { shareUrl ->
+                        val body = String.format(shareLinkBodyTemplate, shareUrl)
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, noteTitle)
+                            putExtra(Intent.EXTRA_SUBJECT, noteLabel)
                             putExtra(Intent.EXTRA_TEXT, body)
                         }
                         context.startActivity(Intent.createChooser(intent, null))
@@ -222,6 +207,55 @@ fun NoteSettingsGlassPopover(
                     .height(1.dp)
                     .background(Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.36f))
             )
+
+            Text(
+                text = stringResource(R.string.change_note_color),
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textSecondary
+            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NoteCardColorOptions.chunked(4).forEach { rowColors ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowColors.forEach { colorArgb ->
+                            val isSelected = uiState.noteColorArgb == colorArgb
+                            val swatchColor = if (colorArgb == 0L) {
+                                palette.glassTint.copy(alpha = 0.35f)
+                            } else {
+                                Color(colorArgb).copy(alpha = 0.85f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .testTag("note_popover_color_$colorArgb")
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) palette.textPrimary else Color.White.copy(alpha = 0.58f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable { viewModel.setCurrentNoteColor(colorArgb) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    SlateVectorIcon(
+                                        icon = SlateIconType.CHECK,
+                                        contentDescription = null,
+                                        size = 16.dp,
+                                        tint = if (colorArgb == 0L) palette.textPrimary else Color(0xFF1A1F2C)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             NoteActionRow(
                 icon = if (uiState.backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
