@@ -28,6 +28,7 @@ import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.ShapeKind
 import com.savindu.slate.model.SlateDocument
 import com.savindu.slate.model.SlateFolder
+import com.savindu.slate.model.SlateMode
 import com.savindu.slate.model.SlateSummary
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.StrokePoint
@@ -279,6 +280,27 @@ data class BoardUiState(
     }
 }
 
+data class NoteUiState(
+    val slateId: String = "",
+    val title: String = "Untitled Note",
+    val content: String = "",
+    val isEditMode: Boolean = false,
+    val backupEnabled: Boolean = true,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val showSavedBadge: Boolean = false,
+    val toastMessage: String? = null,
+    val isExporting: Boolean = false,
+    val updatedAt: Long = 0L,
+    val driveSync: DriveSyncUiState = DriveSyncUiState()
+) {
+    val wordCount: Int
+        get() = content.trim().takeIf { it.isNotEmpty() }?.split(Regex("\\s+"))?.size ?: 0
+
+    val charCount: Int
+        get() = content.length
+}
+
 class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     private val syncEngine = DriveSyncEngine.getInstance(application.applicationContext)
@@ -289,6 +311,25 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _boardState = MutableStateFlow(BoardUiState())
     val boardState: StateFlow<BoardUiState> = _boardState.asStateFlow()
+
+    private val _noteState = MutableStateFlow(NoteUiState())
+    val noteState: StateFlow<NoteUiState> = _noteState.asStateFlow()
+
+    private val noteUndoStack = ArrayDeque<String>()
+    private val noteRedoStack = ArrayDeque<String>()
+    private var noteOpenDocVersion: Long = 1L
+    private var noteOpenDocTitleUpdatedAt: Long = 0L
+    private var noteOpenDocFolderId: String? = null
+    private var noteOpenDocFolderUpdatedAt: Long = 0L
+    private var noteOpenDocNoteUpdatedAt: Long = 0L
+    private var noteIsDirty = false
+    private var isNoteSessionActive = false
+    private var activeRequestedNoteId: String = ""
+    private var noteCreateJob: Job? = null
+    private var noteAutoSaveJob: Job? = null
+    private var noteDebouncedSaveJob: Job? = null
+    private var noteSavedBadgeJob: Job? = null
+    private var noteToastJob: Job? = null
 
     private val undoStack = ArrayDeque<BoardSnapshot>()
     private val redoStack = ArrayDeque<BoardSnapshot>()
@@ -366,6 +407,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             syncEngine.uiState.collect { driveUi ->
                 _homeState.update { it.copy(driveSync = driveUi) }
                 _boardState.update { it.copy(driveSync = driveUi) }
+                _noteState.update { it.copy(driveSync = driveUi) }
             }
         }
 
@@ -376,10 +418,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     is DriveSyncEngine.SyncNotice.LocalSlatesUpdated -> {
                         refreshSlates()
                         reloadOpenBoardIfRemotelyUpdated()
+                        reloadOpenNoteIfRemotelyUpdated()
                     }
                     is DriveSyncEngine.SyncNotice.Toast -> {
                         showHomeToast(event.message)
                         showToast(event.message)
+                        showNoteToast(event.message)
                     }
                 }
             }
@@ -407,6 +451,26 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 images = latest.images,
                 shapes = latest.shapes,
                 pageTemplate = latest.pageTemplate
+            )
+        }
+    }
+
+    private suspend fun reloadOpenNoteIfRemotelyUpdated() {
+        val currentId = _noteState.value.slateId
+        if (currentId.isBlank() || noteIsDirty) return
+        val latest = repository.loadSlate(currentId) ?: return
+        if (latest.version <= noteOpenDocVersion && latest.updatedAt <= noteOpenDocNoteUpdatedAt) return
+        noteOpenDocVersion = latest.version
+        noteOpenDocTitleUpdatedAt = latest.titleUpdatedAt
+        noteOpenDocFolderId = latest.folderId
+        noteOpenDocFolderUpdatedAt = latest.folderUpdatedAt
+        noteOpenDocNoteUpdatedAt = latest.noteUpdatedAt
+        _noteState.update { prev ->
+            prev.copy(
+                title = latest.title,
+                content = latest.noteText,
+                updatedAt = latest.updatedAt,
+                backupEnabled = latest.backupEnabled
             )
         }
     }
@@ -659,6 +723,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         prefsSaveJob?.cancel()
         autoSaveJob?.cancel()
         debouncedSaveJob?.cancel()
+        noteAutoSaveJob?.cancel()
+        noteDebouncedSaveJob?.cancel()
     }
 
     private fun persistPrefs() {
@@ -715,6 +781,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             repository.setSlateBackupEnabled(slateId, next)
             if (_boardState.value.slateId == slateId) {
                 _boardState.update { it.copy(backupEnabled = next) }
+            }
+            if (_noteState.value.slateId == slateId) {
+                _noteState.update { it.copy(backupEnabled = next) }
             }
             refreshSlates()
         }
@@ -875,8 +944,58 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             }
             val doc = repository.createNewSlate(
                 defaultTitle = "Untitled Slate",
-                folderId = targetFolderId
+                folderId = targetFolderId,
+                mode = SlateMode.CANVAS
             )
+            syncEngine.onLocalSlateSaved(doc.id)
+            refreshSlates()
+            onCreated(doc.id)
+        }
+    }
+
+    fun createAndOpenNote(onCreated: (String) -> Unit) {
+        if (noteCreateJob?.isActive == true) return
+        noteCreateJob = viewModelScope.launch {
+            noteDebouncedSaveJob?.cancel()
+            noteAutoSaveJob?.cancel()
+            val targetFolderId = _homeState.value.currentFolderId
+            if (_noteState.value.slateId.isNotEmpty() && noteIsDirty) {
+                val dirtySnapshot = buildCurrentNoteDocumentSnapshot()
+                noteIsDirty = false
+                val savedPrev = repository.saveSlate(dirtySnapshot, isDarkCanvas = _homeState.value.darkMode)
+                syncEngine.onLocalSlateSaved(savedPrev.id)
+            }
+            val doc = repository.createNewSlate(
+                defaultTitle = "Untitled Note",
+                folderId = targetFolderId,
+                mode = SlateMode.NOTE
+            )
+            noteUndoStack.clear()
+            noteRedoStack.clear()
+            noteOpenDocVersion = doc.version
+            noteOpenDocTitleUpdatedAt = doc.titleUpdatedAt
+            noteOpenDocFolderId = doc.folderId
+            noteOpenDocFolderUpdatedAt = doc.folderUpdatedAt
+            noteOpenDocNoteUpdatedAt = doc.noteUpdatedAt
+            noteIsDirty = false
+            isNoteSessionActive = true
+            activeRequestedNoteId = doc.id
+
+            _noteState.value = NoteUiState(
+                slateId = doc.id,
+                title = doc.title,
+                content = doc.noteText,
+                isEditMode = true,
+                backupEnabled = doc.backupEnabled,
+                canUndo = false,
+                canRedo = false,
+                showSavedBadge = false,
+                toastMessage = null,
+                isExporting = false,
+                updatedAt = doc.updatedAt,
+                driveSync = _homeState.value.driveSync
+            )
+            startNoteAutoSaveLoop()
             syncEngine.onLocalSlateSaved(doc.id)
             refreshSlates()
             onCreated(doc.id)
@@ -3008,6 +3127,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             if (_boardState.value.slateId == doc.id) {
                 _boardState.update { it.copy(slateId = "") }
             }
+            if (_noteState.value.slateId == doc.id) {
+                _noteState.update { it.copy(slateId = "") }
+            }
             onImported(doc.id)
         }
     }
@@ -3087,6 +3209,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     if (_boardState.value.slateId == doc.id) {
                         _boardState.update { it.copy(slateId = "") }
                     }
+                    if (_noteState.value.slateId == doc.id) {
+                        _noteState.update { it.copy(slateId = "") }
+                    }
                     onOpened(doc.id)
                 },
                 onFailure = { err ->
@@ -3113,6 +3238,491 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         val msg = err.localizedMessage ?: "Unable to open shared Drive file"
                         showHomeToast(msg)
                         showToast(msg)
+                    }
+                }
+            )
+        }
+    }
+
+    // --- Text Notes Mode (Small-Screen View & Edit Mode) ---
+
+    fun openNote(slateId: String) {
+        activeRequestedNoteId = slateId
+        if (isNoteSessionActive && _noteState.value.slateId == slateId) {
+            startNoteAutoSaveLoop()
+            return
+        }
+        isNoteSessionActive = true
+        noteDebouncedSaveJob?.cancel()
+        noteAutoSaveJob?.cancel()
+
+        val prevSnapshot = if (_noteState.value.slateId.isNotEmpty() && noteIsDirty) {
+            buildCurrentNoteDocumentSnapshot()
+        } else {
+            null
+        }
+        noteIsDirty = false
+        noteUndoStack.clear()
+        noteRedoStack.clear()
+        _noteState.value = NoteUiState(
+            slateId = "",
+            title = "",
+            content = "",
+            isEditMode = false,
+            updatedAt = 0L,
+            driveSync = _homeState.value.driveSync
+        )
+
+        viewModelScope.launch {
+            if (prevSnapshot != null) {
+                val savedPrev = repository.saveSlate(prevSnapshot, isDarkCanvas = _homeState.value.darkMode)
+                syncEngine.onLocalSlateSaved(savedPrev.id)
+            }
+            val existedBefore = repository.getSlateBinaryFile(slateId).exists()
+            val doc = repository.loadSlate(slateId) ?: repository.createNewSlate(
+                defaultTitle = "Untitled Note",
+                mode = SlateMode.NOTE
+            )
+            if (!existedBefore) {
+                syncEngine.onLocalSlateSaved(doc.id)
+            }
+            if (activeRequestedNoteId != slateId) return@launch
+
+            noteUndoStack.clear()
+            noteRedoStack.clear()
+            noteOpenDocVersion = doc.version
+            noteOpenDocTitleUpdatedAt = doc.titleUpdatedAt
+            noteOpenDocFolderId = doc.folderId
+            noteOpenDocFolderUpdatedAt = doc.folderUpdatedAt
+            noteOpenDocNoteUpdatedAt = doc.noteUpdatedAt
+            noteIsDirty = false
+
+            _noteState.update { prev ->
+                prev.copy(
+                    slateId = doc.id,
+                    title = doc.title,
+                    content = doc.noteText,
+                    // Open new blank notes directly in Edit mode; open existing non-empty notes in clean View mode
+                    isEditMode = doc.noteText.isBlank(),
+                    backupEnabled = doc.backupEnabled,
+                    canUndo = false,
+                    canRedo = false,
+                    showSavedBadge = false,
+                    toastMessage = null,
+                    isExporting = false,
+                    updatedAt = doc.updatedAt
+                )
+            }
+            startNoteAutoSaveLoop()
+        }
+    }
+
+    private fun startNoteAutoSaveLoop() {
+        noteAutoSaveJob?.cancel()
+        noteAutoSaveJob = viewModelScope.launch {
+            while (true) {
+                delay(45_000L)
+                if (_noteState.value.slateId.isNotEmpty() && noteIsDirty) {
+                    saveCurrentNoteInternal(showBadge = true)
+                }
+            }
+        }
+    }
+
+    private fun scheduleDebouncedNoteSave() {
+        noteDebouncedSaveJob?.cancel()
+        noteDebouncedSaveJob = viewModelScope.launch {
+            delay(1_200L)
+            if (_noteState.value.slateId.isNotEmpty() && noteIsDirty) {
+                saveCurrentNoteInternal(showBadge = false)
+                refreshSlates()
+            }
+        }
+    }
+
+    fun toggleNoteEditMode(editMode: Boolean? = null) {
+        val current = _noteState.value
+        val nextEdit = editMode ?: !current.isEditMode
+        if (current.isEditMode == nextEdit) return
+        val normalizedTitle = if (!nextEdit) {
+            current.title.trim().ifEmpty { "Untitled Note" }
+        } else {
+            current.title
+        }
+        _noteState.update { it.copy(isEditMode = nextEdit, title = normalizedTitle) }
+        if (!nextEdit && noteIsDirty) {
+            triggerImmediateNoteSave(showBadge = true)
+        }
+    }
+
+    fun beginNoteTitleEdit() {
+        val current = _noteState.value
+        if (isDefaultUntitledSlateTitle(current.title)) {
+            _noteState.update { it.copy(title = "") }
+        }
+    }
+
+    fun updateNoteTitle(newTitle: String) {
+        noteOpenDocTitleUpdatedAt = System.currentTimeMillis()
+        noteIsDirty = true
+        _noteState.update { it.copy(title = newTitle) }
+        scheduleDebouncedNoteSave()
+    }
+
+    fun commitNoteTitleEdit() {
+        val current = _noteState.value
+        val clean = current.title.trim().ifEmpty { "Untitled Note" }
+        noteOpenDocTitleUpdatedAt = System.currentTimeMillis()
+        _noteState.update { it.copy(title = clean) }
+        noteIsDirty = true
+        triggerImmediateNoteSave(showBadge = true)
+    }
+
+    fun updateNoteContent(newContent: String) {
+        val current = _noteState.value
+        if (current.content == newContent) return
+        if (noteUndoStack.isEmpty() || noteUndoStack.last() != current.content) {
+            if (noteUndoStack.size >= 50) noteUndoStack.removeFirst()
+            noteUndoStack.addLast(current.content)
+        }
+        noteRedoStack.clear()
+        noteOpenDocNoteUpdatedAt = System.currentTimeMillis()
+        noteIsDirty = true
+        _noteState.update {
+            it.copy(
+                content = newContent,
+                canUndo = noteUndoStack.isNotEmpty(),
+                canRedo = false,
+                updatedAt = noteOpenDocNoteUpdatedAt
+            )
+        }
+        scheduleDebouncedNoteSave()
+    }
+
+    fun undoNote() {
+        val current = _noteState.value
+        if (noteUndoStack.isEmpty()) return
+        val previous = noteUndoStack.removeLast()
+        if (noteRedoStack.size >= 50) noteRedoStack.removeFirst()
+        noteRedoStack.addLast(current.content)
+        noteOpenDocNoteUpdatedAt = System.currentTimeMillis()
+        noteIsDirty = true
+        _noteState.update {
+            it.copy(
+                content = previous,
+                canUndo = noteUndoStack.isNotEmpty(),
+                canRedo = noteRedoStack.isNotEmpty(),
+                updatedAt = noteOpenDocNoteUpdatedAt
+            )
+        }
+        scheduleDebouncedNoteSave()
+    }
+
+    fun redoNote() {
+        val current = _noteState.value
+        if (noteRedoStack.isEmpty()) return
+        val restored = noteRedoStack.removeLast()
+        if (noteUndoStack.size >= 50) noteUndoStack.removeFirst()
+        noteUndoStack.addLast(current.content)
+        noteOpenDocNoteUpdatedAt = System.currentTimeMillis()
+        noteIsDirty = true
+        _noteState.update {
+            it.copy(
+                content = restored,
+                canUndo = noteUndoStack.isNotEmpty(),
+                canRedo = noteRedoStack.isNotEmpty(),
+                updatedAt = noteOpenDocNoteUpdatedAt
+            )
+        }
+        scheduleDebouncedNoteSave()
+    }
+
+    fun toggleChecklistLine(lineIndex: Int) {
+        val lines = _noteState.value.content.split('\n').toMutableList()
+        if (lineIndex !in lines.indices) return
+        val line = lines[lineIndex]
+        val updatedLine = when {
+            line.startsWith("- [ ] ") -> "- [x] " + line.removePrefix("- [ ] ")
+            line.startsWith("- [x] ") -> "- [ ] " + line.removePrefix("- [x] ")
+            line.startsWith("- [X] ") -> "- [ ] " + line.removePrefix("- [X] ")
+            else -> return
+        }
+        lines[lineIndex] = updatedLine
+        updateNoteContent(lines.joinToString("\n"))
+    }
+
+    fun triggerImmediateNoteSave(showBadge: Boolean = true) {
+        if (_noteState.value.slateId.isEmpty()) return
+        noteDebouncedSaveJob?.cancel()
+        noteDebouncedSaveJob = null
+        viewModelScope.launch {
+            if (noteIsDirty) {
+                saveCurrentNoteInternal(showBadge = showBadge)
+            }
+            refreshSlates()
+        }
+    }
+
+    fun stopNoteSessionAndSave(expectedSlateId: String? = null) {
+        val current = _noteState.value
+        if (current.slateId.isEmpty()) return
+        if (expectedSlateId != null && current.slateId != expectedSlateId) return
+        isNoteSessionActive = false
+        if (activeRequestedNoteId == current.slateId) {
+            activeRequestedNoteId = ""
+        }
+        noteAutoSaveJob?.cancel()
+        noteAutoSaveJob = null
+        noteDebouncedSaveJob?.cancel()
+        noteDebouncedSaveJob = null
+        val wasDirty = noteIsDirty
+        val dirtyDoc = if (wasDirty) {
+            noteIsDirty = false
+            buildCurrentNoteDocumentSnapshot().copy(
+                updatedAt = System.currentTimeMillis(),
+                noteUpdatedAt = max(noteOpenDocNoteUpdatedAt, System.currentTimeMillis())
+            )
+        } else {
+            null
+        }
+        val noteId = current.slateId
+        val isDark = _homeState.value.darkMode
+        viewModelScope.launch {
+            if (dirtyDoc != null) {
+                val saved = repository.saveSlate(dirtyDoc, isDarkCanvas = isDark)
+                if (_noteState.value.slateId == saved.id) {
+                    noteOpenDocVersion = saved.version
+                    noteOpenDocTitleUpdatedAt = saved.titleUpdatedAt
+                    noteOpenDocFolderId = saved.folderId
+                    noteOpenDocFolderUpdatedAt = saved.folderUpdatedAt
+                    noteOpenDocNoteUpdatedAt = saved.noteUpdatedAt
+                }
+                syncEngine.onLocalSlateSaved(saved.id)
+            } else {
+                syncEngine.onLocalSlateSaved(noteId)
+            }
+            refreshSlates()
+        }
+    }
+
+    private suspend fun saveCurrentNoteInternal(showBadge: Boolean) {
+        val s = _noteState.value
+        if (s.slateId.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val cleanTitle = s.title.trim().ifEmpty { "Untitled Note" }
+        val doc = SlateDocument(
+            id = s.slateId,
+            title = cleanTitle,
+            updatedAt = now,
+            version = noteOpenDocVersion,
+            titleUpdatedAt = noteOpenDocTitleUpdatedAt,
+            folderId = noteOpenDocFolderId,
+            folderUpdatedAt = noteOpenDocFolderUpdatedAt,
+            backupEnabled = s.backupEnabled,
+            mode = SlateMode.NOTE,
+            noteText = s.content,
+            noteUpdatedAt = max(noteOpenDocNoteUpdatedAt, now)
+        )
+        val saved = repository.saveSlate(doc, isDarkCanvas = _homeState.value.darkMode)
+        noteOpenDocVersion = saved.version
+        noteOpenDocTitleUpdatedAt = saved.titleUpdatedAt
+        noteOpenDocFolderId = saved.folderId
+        noteOpenDocFolderUpdatedAt = saved.folderUpdatedAt
+        noteOpenDocNoteUpdatedAt = saved.noteUpdatedAt
+        noteIsDirty = false
+        _noteState.update { it.copy(title = saved.title, updatedAt = saved.updatedAt) }
+        syncEngine.onLocalSlateSaved(saved.id)
+
+        if (showBadge) {
+            noteSavedBadgeJob?.cancel()
+            _noteState.update { it.copy(showSavedBadge = true) }
+            noteSavedBadgeJob = viewModelScope.launch {
+                delay(1800L)
+                _noteState.update { it.copy(showSavedBadge = false) }
+            }
+        }
+    }
+
+    fun showNoteToast(msg: String) {
+        noteToastJob?.cancel()
+        _noteState.update { it.copy(toastMessage = msg) }
+        noteToastJob = viewModelScope.launch {
+            delay(2500L)
+            _noteState.update { it.copy(toastMessage = null) }
+        }
+    }
+
+    fun toggleCurrentNoteBackup() {
+        val currentId = _noteState.value.slateId
+        if (currentId.isBlank()) return
+        val next = !_noteState.value.backupEnabled
+        _noteState.update { it.copy(backupEnabled = next) }
+        viewModelScope.launch {
+            repository.setSlateBackupEnabled(currentId, next)
+            noteIsDirty = true
+            scheduleDebouncedNoteSave()
+            refreshSlates()
+        }
+        showNoteToast(if (next) "Drive backup enabled for this note" else "Drive backup disabled for this note")
+    }
+
+    fun deleteCurrentNote(onDeleted: () -> Unit) {
+        val id = _noteState.value.slateId
+        if (id.isBlank()) {
+            onDeleted()
+            return
+        }
+        noteAutoSaveJob?.cancel()
+        noteDebouncedSaveJob?.cancel()
+        noteIsDirty = false
+        isNoteSessionActive = false
+        activeRequestedNoteId = ""
+        _noteState.update { NoteUiState() }
+        viewModelScope.launch {
+            repository.deleteSlate(id)
+            syncEngine.onLocalSlateDeleted(id)
+            refreshSlates()
+            onDeleted()
+        }
+    }
+
+    private fun buildCurrentNoteDocumentSnapshot(): SlateDocument {
+        val s = _noteState.value
+        return SlateDocument(
+            id = s.slateId,
+            title = s.title.trim().ifEmpty { "Untitled Note" },
+            updatedAt = System.currentTimeMillis(),
+            version = noteOpenDocVersion,
+            titleUpdatedAt = noteOpenDocTitleUpdatedAt,
+            folderId = noteOpenDocFolderId,
+            folderUpdatedAt = noteOpenDocFolderUpdatedAt,
+            backupEnabled = s.backupEnabled,
+            mode = SlateMode.NOTE,
+            noteText = s.content,
+            noteUpdatedAt = noteOpenDocNoteUpdatedAt
+        )
+    }
+
+    fun exportNoteOriginalSlate(onReady: (Uri) -> Unit) {
+        val s = _noteState.value
+        if (s.isExporting || s.slateId.isBlank()) return
+        _noteState.update { it.copy(isExporting = true) }
+        viewModelScope.launch {
+            saveCurrentNoteInternal(showBadge = false)
+            val doc = repository.loadSlate(s.slateId) ?: buildCurrentNoteDocumentSnapshot()
+            val uri = repository.exportOriginalSlateToShareUri(doc)
+            _noteState.update { it.copy(isExporting = false) }
+            if (uri != null) {
+                onReady(uri)
+            }
+        }
+    }
+
+    fun exportNotePdfA4(
+        solidBgColorArgb: Int,
+        onReady: (Uri) -> Unit
+    ) {
+        val s = _noteState.value
+        if (s.isExporting || s.slateId.isBlank()) return
+        _noteState.update { it.copy(isExporting = true) }
+        viewModelScope.launch {
+            saveCurrentNoteInternal(showBadge = false)
+            val doc = buildCurrentNoteDocumentSnapshot()
+            val uri = repository.exportPdfA4ToShareUri(
+                document = doc,
+                isDarkCanvas = _homeState.value.darkMode,
+                solidBackgroundArgb = solidBgColorArgb
+            )
+            _noteState.update { it.copy(isExporting = false) }
+            if (uri != null) {
+                onReady(uri)
+            }
+        }
+    }
+
+    fun shareNoteEditableDriveLink(
+        activity: Activity?,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit,
+        preparingNotice: String,
+        signInNeededNotice: String,
+        onReady: (shareUrl: String, noteTitle: String) -> Unit
+    ) {
+        val s = _noteState.value
+        if (s.isExporting || s.slateId.isBlank()) return
+        val slateId = s.slateId
+        val titleSnapshot = s.title
+        val drive = _homeState.value.driveSync
+        if (!drive.isSignedIn) {
+            if (activity != null) {
+                showNoteToast(signInNeededNotice)
+                pendingPostAuthAction = {
+                    executeNoteEditableDriveLinkShare(
+                        slateId = slateId,
+                        noteTitle = titleSnapshot,
+                        activity = activity,
+                        onLaunchConsent = onLaunchConsent,
+                        onLaunchActivityConsent = onLaunchActivityConsent,
+                        preparingNotice = preparingNotice,
+                        onReady = onReady
+                    )
+                }
+                startDriveSignIn(activity, onLaunchConsent, onLaunchActivityConsent)
+            } else {
+                showNoteToast(signInNeededNotice)
+            }
+            return
+        }
+        executeNoteEditableDriveLinkShare(
+            slateId = slateId,
+            noteTitle = titleSnapshot,
+            activity = activity,
+            onLaunchConsent = onLaunchConsent,
+            onLaunchActivityConsent = onLaunchActivityConsent,
+            preparingNotice = preparingNotice,
+            onReady = onReady
+        )
+    }
+
+    private fun executeNoteEditableDriveLinkShare(
+        slateId: String,
+        noteTitle: String,
+        activity: Activity?,
+        onLaunchConsent: (PendingIntent) -> Unit,
+        onLaunchActivityConsent: (Intent) -> Unit,
+        preparingNotice: String,
+        onReady: (shareUrl: String, noteTitle: String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _noteState.update { it.copy(isExporting = true) }
+            showNoteToast(preparingNotice)
+            saveCurrentNoteInternal(showBadge = false)
+            val result = syncEngine.createEditableShareLink(slateId)
+            _noteState.update { it.copy(isExporting = false) }
+            result.fold(
+                onSuccess = { url -> onReady(url, noteTitle) },
+                onFailure = { err ->
+                    if (err is DriveRestClient.DriveException.AuthExpired && activity != null) {
+                        val pendingPi = syncEngine.authManager.pendingResolutionIntent
+                        val pendingAct = syncEngine.authManager.pendingFallbackActivityIntent
+                        pendingPostAuthAction = {
+                            executeNoteEditableDriveLinkShare(
+                                slateId = slateId,
+                                noteTitle = noteTitle,
+                                activity = activity,
+                                onLaunchConsent = onLaunchConsent,
+                                onLaunchActivityConsent = onLaunchActivityConsent,
+                                preparingNotice = preparingNotice,
+                                onReady = onReady
+                            )
+                        }
+                        when {
+                            pendingPi != null -> onLaunchConsent(pendingPi)
+                            pendingAct != null -> onLaunchActivityConsent(pendingAct)
+                            else -> startDriveSignIn(activity, onLaunchConsent, onLaunchActivityConsent)
+                        }
+                    } else {
+                        showNoteToast(err.localizedMessage ?: "Unable to create Drive share link")
                     }
                 }
             )

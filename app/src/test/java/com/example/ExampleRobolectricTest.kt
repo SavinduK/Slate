@@ -1385,6 +1385,123 @@ class ExampleRobolectricTest {
         assertTrue("Multi-chunk document should export at least 1 page", pageCount >= 1)
         assertTrue("Exported PDF file should be non-empty", pdfFile.exists() && pdfFile.length() > 0L)
     }
+
+    @Test
+    fun `notes mode persists in v8 merges crdt toggles view and edit modes checks items and exports a4 pdf`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+
+        // 1. Default untitled note helper check
+        assertTrue(com.savindu.slate.model.isDefaultUntitledSlateTitle("Untitled Note"))
+        assertEquals("", com.savindu.slate.model.initialRenameDraftForTitle("Untitled Note"))
+
+        // 2. Create and persist a Text Note (V8 binary + note_docs.bin quick summary)
+        val noteDoc = repo.createNewSlate(
+            defaultTitle = "Untitled Note",
+            mode = com.savindu.slate.model.SlateMode.NOTE
+        )
+        assertEquals(com.savindu.slate.model.SlateMode.NOTE, noteDoc.mode)
+        assertTrue(repo.isNoteSlateSync(noteDoc.id))
+
+        val populated = noteDoc.copy(
+            title = "Grocery Run",
+            updatedAt = 20_000L,
+            noteText = "# Market\n- [ ] Apples\n- [x] Coffee",
+            noteUpdatedAt = 20_000L
+        )
+        repo.saveSlate(populated, isDarkCanvas = false)
+
+        val loaded = repo.loadSlate(noteDoc.id)
+        assertNotNull(loaded)
+        assertEquals(com.savindu.slate.model.SlateMode.NOTE, loaded!!.mode)
+        assertEquals("Grocery Run", loaded.title)
+        assertEquals("# Market\n- [ ] Apples\n- [x] Coffee", loaded.noteText)
+
+        val noteSummary = repo.listSlates().first { it.id == noteDoc.id }
+        assertEquals(com.savindu.slate.model.SlateMode.NOTE, noteSummary.mode)
+        assertTrue(noteSummary.notePreview.contains("Apples"))
+
+        // 3. CRDT LWW merge keeps newer noteText while preserving mode
+        val remoteTs = loaded.noteUpdatedAt + 5_000L
+        val remoteNewer = loaded.copy(
+            version = loaded.version + 1,
+            updatedAt = remoteTs,
+            noteText = "# Market\n- [x] Apples\n- [x] Coffee\n- Tea",
+            noteUpdatedAt = remoteTs
+        )
+        val merged = com.savindu.slate.sync.SlateCrdtMerger.mergeDocuments(loaded, remoteNewer)
+        assertEquals(com.savindu.slate.model.SlateMode.NOTE, merged.mode)
+        assertTrue(merged.noteText.contains("- Tea"))
+        assertEquals(remoteTs, merged.noteUpdatedAt)
+
+        // 4. ViewModel Note workflow: non-empty opens in View mode; empty opens in Edit mode
+        val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val blankNote = repo.createNewSlate("Untitled Note", mode = com.savindu.slate.model.SlateMode.NOTE)
+        vm.openNote(blankNote.id)
+        for (i in 0 until 60) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (vm.noteState.value.slateId == blankNote.id) break
+            Thread.sleep(20)
+        }
+        assertTrue("Blank note should open directly in Edit mode", vm.noteState.value.isEditMode)
+        vm.beginNoteTitleEdit()
+        assertEquals("", vm.noteState.value.title)
+        vm.updateNoteTitle("Meeting Notes")
+        vm.commitNoteTitleEdit()
+        assertEquals("Meeting Notes", vm.noteState.value.title)
+        vm.stopNoteSessionAndSave()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        // Reopen populated note -> opens in View mode
+        vm.openNote(noteDoc.id)
+        for (i in 0 until 60) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            if (vm.noteState.value.slateId == noteDoc.id) break
+            Thread.sleep(20)
+        }
+        assertFalse("Populated note should open in View mode", vm.noteState.value.isEditMode)
+
+        // Toggle Edit mode on & test content + Undo/Redo
+        vm.toggleNoteEditMode(true)
+        assertTrue(vm.noteState.value.isEditMode)
+        vm.updateNoteContent("# Market\n- [ ] Apples\n- [x] Coffee\n- Bread")
+        assertTrue(vm.noteState.value.canUndo)
+        assertTrue(vm.noteState.value.content.contains("Bread"))
+
+        vm.undoNote()
+        assertFalse(vm.noteState.value.content.contains("Bread"))
+        assertTrue(vm.noteState.value.canRedo)
+
+        vm.redoNote()
+        assertTrue(vm.noteState.value.content.contains("Bread"))
+
+        // Switch back to View mode and toggle checklist line interactively
+        vm.toggleNoteEditMode(false)
+        assertFalse(vm.noteState.value.isEditMode)
+        vm.toggleChecklistLine(1) // "- [ ] Apples" -> "- [x] Apples"
+        assertTrue(vm.noteState.value.content.lines()[1].startsWith("- [x] "))
+
+        // 5. Multi-page A4 PDF export for long text note
+        val longBody = (1..120).joinToString("\n") { idx ->
+            "Line $idx: Reviewing small screen note readability and pagination for A4 PDF export."
+        }
+        val longDoc = loaded.copy(noteText = longBody)
+        val notePdfFile = java.io.File(app.cacheDir, "test_note_export.pdf")
+        val notePages = com.savindu.slate.data.SlateExportManager.renderDocumentToA4PdfFile(
+            context = app,
+            document = longDoc,
+            imageLookup = { null },
+            isDarkCanvas = false,
+            solidBackgroundArgb = android.graphics.Color.WHITE,
+            outFile = notePdfFile
+        )
+        assertTrue("Long text note should export multiple A4 pages", notePages >= 2)
+        assertTrue("Exported note PDF file should exist and be non-empty", notePdfFile.exists() && notePdfFile.length() > 0L)
+        vm.cancelPendingSavesForTest()
+    }
 }
+
 
 

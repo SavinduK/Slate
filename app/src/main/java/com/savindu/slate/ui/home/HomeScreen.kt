@@ -103,6 +103,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.savindu.slate.data.SlateRepository
 import com.savindu.slate.model.SlateFolder
+import com.savindu.slate.model.SlateMode
 import com.savindu.slate.model.SlateSummary
 import com.savindu.slate.model.SyncStatus
 import com.savindu.slate.model.initialRenameDraftForTitle
@@ -129,7 +130,8 @@ fun HomeScreen(
     onHomeReturned: () -> Unit,
     onPullToRefresh: () -> Unit,
     onCreateNew: () -> Unit,
-    onOpenSlate: (String) -> Unit,
+    onCreateNewNote: () -> Unit = {},
+    onOpenSlate: (SlateSummary) -> Unit,
     onRenameSlate: (String, String) -> Unit,
     onDeleteSlate: (String) -> Unit,
     onOpenFolder: (String?) -> Unit,
@@ -156,6 +158,7 @@ fun HomeScreen(
 
     var isFolderDrawerOpen by remember { mutableStateOf(false) }
     var showSettingsDropdown by remember { mutableStateOf(false) }
+    var showNewMenu by remember { mutableStateOf(false) }
     var contextMenuSlate by remember { mutableStateOf<SlateSummary?>(null) }
     var renameDialogSlate by remember { mutableStateOf<SlateSummary?>(null) }
     var moveDialogSlate by remember { mutableStateOf<SlateSummary?>(null) }
@@ -170,6 +173,7 @@ fun HomeScreen(
 
     val hasModalOverlay = isFolderDrawerOpen ||
         showSettingsDropdown ||
+        showNewMenu ||
         contextMenuSlate != null ||
         renameDialogSlate != null ||
         moveDialogSlate != null ||
@@ -191,6 +195,7 @@ fun HomeScreen(
             contextMenuSlate != null -> contextMenuSlate = null
             contextMenuFolder != null -> contextMenuFolder = null
             showManageFoldersDialog -> showManageFoldersDialog = false
+            showNewMenu -> showNewMenu = false
             showSettingsDropdown -> showSettingsDropdown = false
             isFolderDrawerOpen -> isFolderDrawerOpen = false
             uiState.currentFolderId != null || uiState.showUnfiledOnly -> onNavigateUpFolder()
@@ -395,7 +400,7 @@ fun HomeScreen(
                         if (!uiState.isLoading && displayedSlates.isEmpty()) {
                             EmptySlatesView(
                                 isInsideFolder = uiState.currentFolderId != null || uiState.showUnfiledOnly,
-                                onCreateFirst = onCreateNew,
+                                onCreateFirst = { showNewMenu = true },
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .verticalScroll(rememberScrollState())
@@ -424,7 +429,7 @@ fun HomeScreen(
                                     SlateGridGlassCard(
                                         slate = slate,
                                         repository = repository,
-                                        onClick = { onOpenSlate(slate.id) },
+                                        onClick = { onOpenSlate(slate) },
                                         onLongPress = { contextMenuSlate = slate },
                                         onToggleBackup = { onToggleSlateBackup(slate.id) }
                                     )
@@ -536,15 +541,111 @@ fun HomeScreen(
                     }
                 }
 
-                // Floating Liquid Glass "New" capsule button
-                Box(
+                // Dismiss scrim when speed-dial "New" menu is expanded
+                if (showNewMenu) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { showNewMenu = false }
+                            )
+                    )
+                }
+
+                // Floating Liquid Glass "New" speed dial (Text Note for small screens + Drawing Slate)
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(end = 24.dp, bottom = 24.dp)
+                        .padding(end = 24.dp, bottom = 24.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    AnimatedVisibility(
+                        visible = showNewMenu,
+                        enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+                            scaleIn(
+                                initialScale = 0.88f,
+                                transformOrigin = TransformOrigin(0.92f, 1f),
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                            ),
+                        exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                            scaleOut(
+                                targetScale = 0.90f,
+                                transformOrigin = TransformOrigin(0.92f, 1f)
+                            )
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            GlassPillButton(
+                                onClick = {
+                                    showNewMenu = false
+                                    onCreateNewNote()
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("home_new_note_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SlateVectorIcon(
+                                        icon = SlateIconType.NOTE_TEXT,
+                                        contentDescription = null,
+                                        size = 20.dp,
+                                        tint = palette.accentGlow
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.new_note_option),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = palette.textPrimary
+                                    )
+                                }
+                            }
+
+                            GlassPillButton(
+                                onClick = {
+                                    showNewMenu = false
+                                    onCreateNew()
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("home_new_slate_option_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SlateVectorIcon(
+                                        icon = SlateIconType.PEN,
+                                        contentDescription = null,
+                                        size = 20.dp,
+                                        tint = palette.iconTint
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.new_slate_option),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = palette.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     GlassPillButton(
-                        onClick = onCreateNew,
+                        onClick = { showNewMenu = !showNewMenu },
+                        active = showNewMenu,
                         modifier = Modifier.testTag("home_new_slate_button")
                     ) {
                         Row(
@@ -553,7 +654,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             SlateVectorIcon(
-                                icon = SlateIconType.PLUS,
+                                icon = if (showNewMenu) SlateIconType.CLOSE else SlateIconType.PLUS,
                                 contentDescription = null,
                                 size = 23.dp,
                                 tint = palette.iconTint
@@ -1321,9 +1422,13 @@ private fun SlateGridGlassCard(
         label = "slateCardBrighten"
     )
 
-    val thumbnail by produceState<Bitmap?>(initialValue = null, slate.id, slate.updatedAt) {
-        value = withContext(Dispatchers.IO) {
-            repository.getThumbnailBitmapSync(slate.id)
+    val thumbnail by produceState<Bitmap?>(initialValue = null, slate.id, slate.updatedAt, slate.mode) {
+        value = if (slate.mode == SlateMode.NOTE) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                repository.getThumbnailBitmapSync(slate.id)
+            }
         }
     }
 
@@ -1378,33 +1483,102 @@ private fun SlateGridGlassCard(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            val bmp = thumbnail
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = slate.title,
-                    contentScale = ContentScale.Fit,
+            if (slate.mode == SlateMode.NOTE) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val lineColor = palette.textSecondary.copy(alpha = 0.10f)
+                    val step = 22.dp.toPx()
+                    var y = 34.dp.toPx()
+                    while (y < size.height - 10.dp.toPx()) {
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(12.dp.toPx(), y),
+                            end = Offset(size.width - 12.dp.toPx(), y),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        y += step
+                    }
+                }
+
+                val snippet = slate.notePreview.trim()
+                if (snippet.isNotEmpty()) {
+                    Text(
+                        text = snippet,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        ),
+                        color = palette.textSecondary,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxSize()
+                            .padding(start = 12.dp, end = 12.dp, top = 36.dp, bottom = 10.dp)
+                    )
+                } else {
+                    SlateVectorIcon(
+                        icon = SlateIconType.NOTE_TEXT,
+                        contentDescription = null,
+                        size = 34.dp,
+                        tint = palette.iconTint.copy(alpha = 0.28f)
+                    )
+                }
+
+                // Subtle "Note" mode pill at top-start
+                Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(6.dp)
-                )
+                        .align(Alignment.TopStart)
+                        .padding(7.dp)
+                        .clip(CircleShape)
+                        .background(palette.accentGlow.copy(alpha = if (palette.isDark) 0.26f else 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SlateVectorIcon(
+                        icon = SlateIconType.NOTE_TEXT,
+                        contentDescription = null,
+                        size = 11.dp,
+                        tint = palette.accentGlow
+                    )
+                    Text(
+                        text = stringResource(R.string.note_badge_label),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = palette.textPrimary
+                    )
+                }
             } else {
-                Canvas(modifier = Modifier.size(44.dp)) {
-                    val c = palette.iconTint.copy(alpha = 0.25f)
-                    val path = Path().apply {
-                        moveTo(size.width * 0.15f, size.height * 0.70f)
-                        quadraticTo(
-                            size.width * 0.45f,
-                            size.height * 0.20f,
-                            size.width * 0.85f,
-                            size.height * 0.50f
+                val bmp = thumbnail
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = slate.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(6.dp)
+                    )
+                } else {
+                    Canvas(modifier = Modifier.size(44.dp)) {
+                        val c = palette.iconTint.copy(alpha = 0.25f)
+                        val path = Path().apply {
+                            moveTo(size.width * 0.15f, size.height * 0.70f)
+                            quadraticTo(
+                                size.width * 0.45f,
+                                size.height * 0.20f,
+                                size.width * 0.85f,
+                                size.height * 0.50f
+                            )
+                        }
+                        drawPath(
+                            path = path,
+                            color = c,
+                            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                         )
                     }
-                    drawPath(
-                        path = path,
-                        color = c,
-                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                    )
                 }
             }
 

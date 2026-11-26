@@ -3,6 +3,7 @@ package com.savindu.slate.sync
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.model.ShapeItem
 import com.savindu.slate.model.SlateDocument
+import com.savindu.slate.model.SlateMode
 import com.savindu.slate.model.StrokeItem
 import com.savindu.slate.model.TextBoxItem
 import kotlin.math.max
@@ -149,6 +150,28 @@ object SlateCrdtMerger {
         val mergedTemplate = if (chooseRemoteTemplate) remote.pageTemplate else local.pageTemplate
         val mergedTemplateTs = max(local.templateUpdatedAt, remote.templateUpdatedAt)
 
+        // 8. Merge Note Mode & Text Note Content (LWW by noteUpdatedAt with deterministic tie-breaker)
+        val mergedMode = when {
+            local.mode == SlateMode.NOTE && remote.mode == SlateMode.NOTE -> SlateMode.NOTE
+            local.mode != remote.mode -> {
+                if (remote.noteUpdatedAt > local.noteUpdatedAt ||
+                    (remote.noteUpdatedAt == local.noteUpdatedAt && remote.updatedAt > local.updatedAt)
+                ) {
+                    remote.mode
+                } else {
+                    local.mode
+                }
+            }
+            else -> SlateMode.CANVAS
+        }
+        val chooseRemoteNoteText = when {
+            remote.noteUpdatedAt > local.noteUpdatedAt -> true
+            remote.noteUpdatedAt < local.noteUpdatedAt -> false
+            else -> remote.noteText > local.noteText
+        }
+        val mergedNoteText = if (chooseRemoteNoteText) remote.noteText else local.noteText
+        val mergedNoteUpdatedAt = max(local.noteUpdatedAt, remote.noteUpdatedAt)
+
         val mergedVersion = max(local.version, remote.version) + 1L
         val mergedUpdatedAt = max(local.updatedAt, remote.updatedAt)
 
@@ -166,7 +189,11 @@ object SlateCrdtMerger {
             folderId = mergedFolderId,
             folderUpdatedAt = mergedFolderTs,
             pageTemplate = mergedTemplate,
-            templateUpdatedAt = mergedTemplateTs
+            templateUpdatedAt = mergedTemplateTs,
+            backupEnabled = local.backupEnabled,
+            mode = mergedMode,
+            noteText = mergedNoteText,
+            noteUpdatedAt = mergedNoteUpdatedAt
         )
     }
 
@@ -203,6 +230,8 @@ object SlateCrdtMerger {
      */
     fun hasContentDifference(a: SlateDocument, b: SlateDocument): Boolean {
         if (a.title != b.title) return true
+        if (a.mode != b.mode) return true
+        if (a.noteText != b.noteText) return true
         if (a.folderId != b.folderId) return true
         if (a.pageTemplate != b.pageTemplate) return true
         if (a.strokes.size != b.strokes.size) return true

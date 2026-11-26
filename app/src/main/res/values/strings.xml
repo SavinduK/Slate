@@ -199,4 +199,27 @@
     <string name="external_folder_active">External storage active</string>
     <string name="external_folder_disabled">External storage disabled</string>
     <string name="external_folder_synced">Mirrored slates to external folder</string>
+
+    <!-- Text Notes Mode (Small-Screen Non-Stylus Mode) -->
+    <string name="new_slate_option">Drawing Slate</string>
+    <string name="new_note_option">Text Note</string>
+    <string name="untitled_note">Untitled Note</string>
+    <string name="note_badge_label">Note</string>
+    <string name="note_mode_view">View</string>
+    <string name="note_mode_edit">Edit</string>
+    <string name="note_title_placeholder">Note title…</string>
+    <string name="note_body_placeholder">Start writing your note…</string>
+    <string name="note_empty_view_title">Nothing written yet</string>
+    <string name="note_empty_view_hint">Switch to Edit mode to jot down thoughts, lists, or quick notes.</string>
+    <string name="note_start_editing">Start editing</string>
+    <string name="note_settings_title">Note Settings</string>
+    <string name="note_share_text">Share as text</string>
+    <string name="note_share_text_sub">Send plain text to other apps</string>
+    <string name="note_copy_text">Copy note text</string>
+    <string name="note_copied_text">Note copied to clipboard</string>
+    <string name="note_words_chars">%1$d words • %2$d chars</string>
+    <string name="note_format_heading">Heading</string>
+    <string name="note_format_bullet">Bullet list</string>
+    <string name="note_format_checklist">Checklist</string>
+    <string name="note_toggle_checklist_item">Toggle checklist item</string>
 </resources>

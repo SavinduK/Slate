@@ -14,6 +14,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.savindu.slate.model.SlateDocument
+import com.savindu.slate.model.SlateMode
 import com.savindu.slate.ui.board.PageTemplateRenderer
 import com.savindu.slate.ui.canvas.StrokeRenderer
 import java.io.ByteArrayInputStream
@@ -232,6 +233,16 @@ object SlateExportManager {
             null
         }
 
+        if (document.mode == SlateMode.NOTE) {
+            return renderTextNoteToA4PdfFile(
+                typeface = typeface,
+                document = document,
+                isDarkCanvas = isDarkCanvas,
+                solidBackgroundArgb = solidBackgroundArgb,
+                outFile = outFile
+            )
+        }
+
         val pageRects = computeA4PageWorldRects(document)
         val imgPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
         val shapePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
@@ -325,6 +336,172 @@ object SlateExportManager {
             strokeBitmap?.recycle()
             strokeBitmap = null
         }
+    }
+
+    private data class PdfNoteLine(
+        val text: String,
+        val isHeading: Boolean = false,
+        val isTitle: Boolean = false
+    )
+
+    private fun paginateTextNoteForA4(
+        document: SlateDocument,
+        titlePaint: AndroidPaint,
+        bodyPaint: AndroidPaint
+    ): List<List<PdfNoteLine>> {
+        val marginX = 48f
+        val maxLineW = A4_WIDTH_PT - marginX * 2f
+        val usableH = A4_HEIGHT_PT - 96f
+
+        val wrappedLines = ArrayList<PdfNoteLine>()
+        val cleanTitle = document.title.trim().ifEmpty { "Untitled Note" }
+        wrappedLines.add(PdfNoteLine(cleanTitle, isHeading = true, isTitle = true))
+        wrappedLines.add(PdfNoteLine(""))
+
+        fun wrapLine(raw: String, paint: AndroidPaint, isHeading: Boolean) {
+            if (raw.isEmpty()) {
+                wrappedLines.add(PdfNoteLine("", isHeading = isHeading))
+                return
+            }
+            val words = raw.split(' ')
+            val cur = StringBuilder()
+            for (word in words) {
+                val cand = if (cur.isEmpty()) word else "$cur $word"
+                if (paint.measureText(cand) <= maxLineW || cur.isEmpty()) {
+                    cur.clear()
+                    cur.append(cand)
+                } else {
+                    wrappedLines.add(PdfNoteLine(cur.toString(), isHeading = isHeading))
+                    cur.clear()
+                    cur.append(word)
+                }
+            }
+            if (cur.isNotEmpty()) {
+                wrappedLines.add(PdfNoteLine(cur.toString(), isHeading = isHeading))
+            }
+        }
+
+        val bodyRawLines = document.noteText.split('\n')
+        for (raw in bodyRawLines) {
+            val trimmed = raw.trimEnd()
+            when {
+                trimmed.startsWith("### ") -> wrapLine(trimmed.removePrefix("### "), titlePaint, isHeading = true)
+                trimmed.startsWith("## ") -> wrapLine(trimmed.removePrefix("## "), titlePaint, isHeading = true)
+                trimmed.startsWith("# ") -> wrapLine(trimmed.removePrefix("# "), titlePaint, isHeading = true)
+                trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ") ->
+                    wrapLine("[x] " + trimmed.drop(6), bodyPaint, isHeading = false)
+                trimmed.startsWith("- [ ] ") ->
+                    wrapLine("[ ] " + trimmed.drop(6), bodyPaint, isHeading = false)
+                else -> wrapLine(trimmed, bodyPaint, isHeading = false)
+            }
+        }
+
+        val pages = ArrayList<List<PdfNoteLine>>()
+        var currentPage = ArrayList<PdfNoteLine>()
+        var yOffset = 0f
+        for (line in wrappedLines) {
+            val stepH = if (line.isTitle) 30f else if (line.isHeading) 24f else 18f
+            if (yOffset + stepH > usableH && currentPage.isNotEmpty()) {
+                pages.add(currentPage)
+                currentPage = ArrayList()
+                yOffset = 0f
+            }
+            currentPage.add(line)
+            yOffset += stepH
+        }
+        if (currentPage.isNotEmpty()) {
+            pages.add(currentPage)
+        }
+        if (pages.isEmpty()) {
+            pages.add(listOf(PdfNoteLine(cleanTitle, isHeading = true, isTitle = true)))
+        }
+        return pages.take(MAX_PDF_PAGES)
+    }
+
+    private fun renderTextNoteToA4PdfFile(
+        typeface: Typeface?,
+        document: SlateDocument,
+        isDarkCanvas: Boolean,
+        solidBackgroundArgb: Int,
+        outFile: File
+    ): Int {
+        val inkColor = if (isDarkCanvas) 0xFFF3F6FC.toInt() else 0xFF1C1F26.toInt()
+        val titlePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            color = inkColor
+            textSize = 20f
+            isFakeBoldText = true
+            if (typeface != null) this.typeface = typeface
+        }
+        val headingPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            color = inkColor
+            textSize = 15f
+            isFakeBoldText = true
+            if (typeface != null) this.typeface = typeface
+        }
+        val bodyPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            color = inkColor
+            textSize = 12f
+            if (typeface != null) this.typeface = typeface
+        }
+
+        val pages = paginateTextNoteForA4(document, headingPaint, bodyPaint)
+        val marginX = 48f
+
+        fun drawPage(canvas: AndroidCanvas, lines: List<PdfNoteLine>) {
+            canvas.drawColor(solidBackgroundArgb)
+            var y = 56f
+            for (line in lines) {
+                when {
+                    line.isTitle -> {
+                        canvas.drawText(line.text, marginX, y, titlePaint)
+                        y += 30f
+                    }
+                    line.isHeading -> {
+                        canvas.drawText(line.text, marginX, y, headingPaint)
+                        y += 24f
+                    }
+                    else -> {
+                        if (line.text.isNotEmpty()) {
+                            canvas.drawText(line.text, marginX, y, bodyPaint)
+                        }
+                        y += 18f
+                    }
+                }
+            }
+        }
+
+        var useSoftware = false
+        val pdfDocument = PdfDocument()
+        try {
+            pages.forEachIndexed { idx, pageLines ->
+                val info = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, idx + 1).create()
+                val page = try {
+                    pdfDocument.startPage(info)
+                } catch (_: IllegalStateException) {
+                    useSoftware = true
+                    return@forEachIndexed
+                }
+                drawPage(page.canvas, pageLines)
+                pdfDocument.finishPage(page)
+            }
+            if (!useSoftware) {
+                FileOutputStream(outFile).use { fos -> pdfDocument.writeTo(fos) }
+                return pages.size
+            }
+        } finally {
+            try {
+                pdfDocument.close()
+            } catch (_: Exception) {
+            }
+        }
+
+        val dummyRects = pages.indices.map { Rect(0f, 0f, A4_WIDTH_PT.toFloat(), A4_HEIGHT_PT.toFloat()) }
+        var pageIndex = 0
+        writeIsoA4PdfFallback(pageRects = dummyRects, outFile = outFile) { _, pageCanvas, _ ->
+            val lines = pages.getOrElse(pageIndex++) { emptyList() }
+            drawPage(pageCanvas, lines)
+        }
+        return pages.size
     }
 
     private fun drawSingleA4PageContent(

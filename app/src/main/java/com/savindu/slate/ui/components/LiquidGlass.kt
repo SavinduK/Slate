@@ -81,6 +81,7 @@ class LiquidGlassBackdropState(
 ) {
     var rootOffset by mutableStateOf(Offset.Zero)
     var isRecording: Boolean = false
+    var hasRecorded: Boolean = false
 }
 
 val LocalLiquidGlassBackdrop = staticCompositionLocalOf<LiquidGlassBackdropState?> { null }
@@ -109,15 +110,20 @@ fun Modifier.liquidGlassBackdropSource(backdropState: LiquidGlassBackdropState):
             }
         }
         .drawWithContent {
-            backdropState.isRecording = true
-            try {
-                backdropState.contentLayer.record {
-                    this@drawWithContent.drawContent()
+            if (size.width >= 1f && size.height >= 1f) {
+                backdropState.isRecording = true
+                try {
+                    backdropState.contentLayer.record {
+                        this@drawWithContent.drawContent()
+                    }
+                    backdropState.hasRecorded = true
+                } finally {
+                    backdropState.isRecording = false
                 }
-            } finally {
-                backdropState.isRecording = false
+                drawLayer(backdropState.contentLayer)
+            } else {
+                drawContent()
             }
-            drawLayer(backdropState.contentLayer)
         }
 }
 
@@ -240,7 +246,10 @@ fun Modifier.liquidGlass(
                 val relX = if (backdrop != null) elementOffsetInRoot.x - backdrop.rootOffset.x else 0f
                 val relY = if (backdrop != null) elementOffsetInRoot.y - backdrop.rootOffset.y else 0f
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    w >= 2f &&
+                    h >= 2f &&
                     backdrop != null &&
+                    backdrop.hasRecorded &&
                     !backdrop.isRecording &&
                     relX.isFinite() &&
                     relY.isFinite()
@@ -253,8 +262,8 @@ fun Modifier.liquidGlass(
                         backdropLayer = backdrop.contentLayer,
                         relX = relX,
                         relY = relY,
-                        width = w.roundToInt().coerceAtLeast(1),
-                        height = h.roundToInt().coerceAtLeast(1),
+                        width = w.roundToInt().coerceAtLeast(2),
+                        height = h.roundToInt().coerceAtLeast(2),
                         blurRadiusPx = blurRadiusPx,
                         saturation = 1.42f
                     )
@@ -314,49 +323,55 @@ private class BlurRenderNodeHolder {
         saturation: Float
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (width < 2 || height < 2 || !blurRadiusPx.isFinite() || blurRadiusPx <= 0.5f) return
 
-        val node = (renderNodeObj as? RenderNode) ?: RenderNode("LiquidGlassBlur").also {
-            renderNodeObj = it
-        }
-
-        if (lastBlurPx != blurRadiusPx || lastSaturation != saturation) {
-            val blurEffect = AndroidRenderEffect.createBlurEffect(
-                blurRadiusPx,
-                blurRadiusPx,
-                Shader.TileMode.CLAMP
-            )
-            val cm = ColorMatrix().apply { setSaturation(saturation) }
-            val satFilter: ColorFilter = ColorMatrixColorFilter(cm)
-            val chained = AndroidRenderEffect.createColorFilterEffect(satFilter, blurEffect)
-            node.setRenderEffect(chained)
-            lastBlurPx = blurRadiusPx
-            lastSaturation = saturation
-        }
-
-        node.setPosition(0, 0, width, height)
-        val recCanvas = node.beginRecording(width, height)
         try {
-            // Record the exact slice of the canvas GraphicsLayer beneath this control
-            val prevCanvas = drawScope.drawContext.canvas
-            val prevSize = drawScope.drawContext.size
-            val composeRecCanvas = androidx.compose.ui.graphics.Canvas(recCanvas)
-            drawScope.drawContext.canvas = composeRecCanvas
-            drawScope.drawContext.size = Size(width.toFloat(), height.toFloat())
-            try {
-                composeRecCanvas.save()
-                composeRecCanvas.translate(-relX, -relY)
-                drawScope.drawLayer(backdropLayer)
-                composeRecCanvas.restore()
-            } finally {
-                drawScope.drawContext.canvas = prevCanvas
-                drawScope.drawContext.size = prevSize
+            val node = (renderNodeObj as? RenderNode) ?: RenderNode("LiquidGlassBlur").also {
+                renderNodeObj = it
             }
-        } finally {
-            node.endRecording()
-        }
 
-        if (drawScope.drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
-            drawScope.drawContext.canvas.nativeCanvas.drawRenderNode(node)
+            if (lastBlurPx != blurRadiusPx || lastSaturation != saturation) {
+                val blurEffect = AndroidRenderEffect.createBlurEffect(
+                    blurRadiusPx,
+                    blurRadiusPx,
+                    Shader.TileMode.CLAMP
+                )
+                val cm = ColorMatrix().apply { setSaturation(saturation) }
+                val satFilter: ColorFilter = ColorMatrixColorFilter(cm)
+                val chained = AndroidRenderEffect.createColorFilterEffect(satFilter, blurEffect)
+                node.setRenderEffect(chained)
+                lastBlurPx = blurRadiusPx
+                lastSaturation = saturation
+            }
+
+            node.setPosition(0, 0, width, height)
+            val recCanvas = node.beginRecording(width, height)
+            try {
+                // Record the exact slice of the canvas GraphicsLayer beneath this control
+                val prevCanvas = drawScope.drawContext.canvas
+                val prevSize = drawScope.drawContext.size
+                val composeRecCanvas = androidx.compose.ui.graphics.Canvas(recCanvas)
+                drawScope.drawContext.canvas = composeRecCanvas
+                drawScope.drawContext.size = Size(width.toFloat(), height.toFloat())
+                try {
+                    composeRecCanvas.save()
+                    composeRecCanvas.translate(-relX, -relY)
+                    drawScope.drawLayer(backdropLayer)
+                    composeRecCanvas.restore()
+                } finally {
+                    drawScope.drawContext.canvas = prevCanvas
+                    drawScope.drawContext.size = prevSize
+                }
+            } finally {
+                node.endRecording()
+            }
+
+            val targetNativeCanvas = drawScope.drawContext.canvas.nativeCanvas
+            if (targetNativeCanvas.isHardwareAccelerated && node.hasDisplayList()) {
+                targetNativeCanvas.drawRenderNode(node)
+            }
+        } catch (_: Throwable) {
+            // Gracefully fall back to translucent glass fill on any transient HWUI/RenderNode issue
         }
     }
 }

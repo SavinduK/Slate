@@ -84,7 +84,12 @@ enum class SlateIconType {
     CLOUD_OFF,
     CLOUD_DONE,
     RULER_STRAIGHT,
-    FOLDER_EXTERNAL
+    FOLDER_EXTERNAL,
+    NOTE_TEXT,
+    EYE,
+    LIST_BULLET,
+    CHECK_SQUARE,
+    HEADING
 }
 
 fun penTypeToIcon(penType: PenType): SlateIconType = when (penType) {
@@ -183,6 +188,11 @@ fun SlateVectorIcon(
             SlateIconType.CLOUD_DONE -> drawCloudDone(w, h, tint, stroke)
             SlateIconType.RULER_STRAIGHT -> drawRulerStraight(w, h, tint, stroke)
             SlateIconType.FOLDER_EXTERNAL -> drawFolderExternal(w, h, tint, stroke)
+            SlateIconType.NOTE_TEXT -> drawNoteTextDoc(w, h, tint, stroke)
+            SlateIconType.EYE -> drawEye(w, h, tint, stroke)
+            SlateIconType.LIST_BULLET -> drawListBullet(w, h, tint, stroke)
+            SlateIconType.CHECK_SQUARE -> drawCheckSquare(w, h, tint, stroke)
+            SlateIconType.HEADING -> drawHeadingH(w, h, tint, stroke)
         }
     }
 }
@@ -1554,5 +1564,111 @@ private fun DrawScope.drawMarkerPen(w: Float, h: Float, tint: Color, stroke: Str
         cap = StrokeCap.Square
     )
 }
+
+private fun DrawScope.drawNoteTextDoc(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.20f, h * 0.14f),
+        size = Size(w * 0.60f, h * 0.72f),
+        cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+        style = stroke
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.34f, h * 0.34f),
+        end = Offset(w * 0.66f, h * 0.34f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.34f, h * 0.50f),
+        end = Offset(w * 0.66f, h * 0.50f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.34f, h * 0.66f),
+        end = Offset(w * 0.54f, h * 0.66f),
+        strokeWidth = stroke.width,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawEye(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val topArc = Path().apply {
+        moveTo(w * 0.12f, h * 0.50f)
+        quadraticTo(w * 0.50f, h * 0.16f, w * 0.88f, h * 0.50f)
+        quadraticTo(w * 0.50f, h * 0.84f, w * 0.12f, h * 0.50f)
+        close()
+    }
+    drawPath(topArc, tint, style = stroke)
+    drawCircle(
+        color = tint,
+        radius = w * 0.12f,
+        center = Offset(w * 0.50f, h * 0.50f),
+        style = stroke
+    )
+}
+
+private fun DrawScope.drawListBullet(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    val rows = floatArrayOf(0.28f, 0.50f, 0.72f)
+    for (ry in rows) {
+        drawCircle(
+            color = tint,
+            radius = stroke.width * 0.9f,
+            center = Offset(w * 0.22f, h * ry)
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.37f, h * ry),
+            end = Offset(w * 0.82f, h * ry),
+            strokeWidth = stroke.width,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawCheckSquare(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawRoundRect(
+        color = tint,
+        topLeft = Offset(w * 0.17f, h * 0.17f),
+        size = Size(w * 0.66f, h * 0.66f),
+        cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
+        style = stroke
+    )
+    val check = Path().apply {
+        moveTo(w * 0.32f, h * 0.52f)
+        lineTo(w * 0.46f, h * 0.65f)
+        lineTo(w * 0.69f, h * 0.36f)
+    }
+    drawPath(check, tint, style = stroke)
+}
+
+private fun DrawScope.drawHeadingH(w: Float, h: Float, tint: Color, stroke: Stroke) {
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.28f, h * 0.22f),
+        end = Offset(w * 0.28f, h * 0.78f),
+        strokeWidth = stroke.width * 1.1f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.72f, h * 0.22f),
+        end = Offset(w * 0.72f, h * 0.78f),
+        strokeWidth = stroke.width * 1.1f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = tint,
+        start = Offset(w * 0.28f, h * 0.50f),
+        end = Offset(w * 0.72f, h * 0.50f),
+        strokeWidth = stroke.width * 1.1f,
+        cap = StrokeCap.Round
+    )
+}
+
 
 

@@ -35,15 +35,19 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.savindu.slate.model.SlateMode
 import com.savindu.slate.ui.board.BoardScreen
 import com.savindu.slate.ui.home.HomeScreen
+import com.savindu.slate.ui.note.NoteScreen
 import com.savindu.slate.ui.theme.SlateTheme
 import com.savindu.slate.viewmodel.SlateViewModel
 
 object SlateRoutes {
     const val ROUTE_HOME = "home"
     const val ROUTE_BOARD = "board/{slateId}"
+    const val ROUTE_NOTE = "note/{slateId}"
     fun boardRoute(slateId: String) = "board/$slateId"
+    fun noteRoute(slateId: String) = "note/$slateId"
 }
 
 class MainActivity : ComponentActivity() {
@@ -101,6 +105,7 @@ fun SlateAppNavHost(
     val context = LocalContext.current
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val boardState by viewModel.boardState.collectAsStateWithLifecycle()
+    val noteState by viewModel.noteState.collectAsStateWithLifecycle()
 
     // Google Identity Services OAuth consent launcher + resilient Activity fallback launcher
     var launchHomeConsentRef by remember { mutableStateOf<(PendingIntent) -> Unit>({}) }
@@ -169,7 +174,12 @@ fun SlateAppNavHost(
                     signInNeededMessage = signInNeededMsg,
                     openedNoticeTemplate = importedNoticeTemplate
                 ) { openedSlateId ->
-                    navController.navigate(SlateRoutes.boardRoute(openedSlateId)) {
+                    val route = if (viewModel.repository.isNoteSlateSync(openedSlateId)) {
+                        SlateRoutes.noteRoute(openedSlateId)
+                    } else {
+                        SlateRoutes.boardRoute(openedSlateId)
+                    }
+                    navController.navigate(route) {
                         launchSingleTop = true
                     }
                 }
@@ -178,7 +188,12 @@ fun SlateAppNavHost(
                     uri = dataUri,
                     importedNoticeTemplate = importedNoticeTemplate
                 ) { importedSlateId ->
-                    navController.navigate(SlateRoutes.boardRoute(importedSlateId)) {
+                    val route = if (viewModel.repository.isNoteSlateSync(importedSlateId)) {
+                        SlateRoutes.noteRoute(importedSlateId)
+                    } else {
+                        SlateRoutes.boardRoute(importedSlateId)
+                    }
+                    navController.navigate(route) {
                         launchSingleTop = true
                     }
                 }
@@ -218,8 +233,18 @@ fun SlateAppNavHost(
                         navController.navigate(SlateRoutes.boardRoute(newId))
                     }
                 },
-                onOpenSlate = { id ->
-                    navController.navigate(SlateRoutes.boardRoute(id))
+                onCreateNewNote = {
+                    viewModel.createAndOpenNote { newId ->
+                        navController.navigate(SlateRoutes.noteRoute(newId))
+                    }
+                },
+                onOpenSlate = { summary ->
+                    val route = if (summary.mode == SlateMode.NOTE) {
+                        SlateRoutes.noteRoute(summary.id)
+                    } else {
+                        SlateRoutes.boardRoute(summary.id)
+                    }
+                    navController.navigate(route)
                 },
                 onRenameSlate = { id, newTitle ->
                     viewModel.renameSlateFromHome(id, newTitle)
@@ -290,7 +315,12 @@ fun SlateAppNavHost(
                         signInNeededMessage = signInNeededMsg,
                         openedNoticeTemplate = importedNoticeTemplate
                     ) { openedSlateId ->
-                        navController.navigate(SlateRoutes.boardRoute(openedSlateId))
+                        val route = if (viewModel.repository.isNoteSlateSync(openedSlateId)) {
+                            SlateRoutes.noteRoute(openedSlateId)
+                        } else {
+                            SlateRoutes.boardRoute(openedSlateId)
+                        }
+                        navController.navigate(route)
                     }
                 }
             )
@@ -312,6 +342,24 @@ fun SlateAppNavHost(
                     navController.navigate(SlateRoutes.boardRoute(newId)) {
                         popUpTo(SlateRoutes.ROUTE_HOME)
                     }
+                },
+                onLaunchDriveConsent = launchHomeConsentRef,
+                onLaunchDriveActivityConsent = launchHomeActivityConsentRef
+            )
+        }
+
+        composable(
+            route = SlateRoutes.ROUTE_NOTE,
+            arguments = listOf(navArgument("slateId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val slateId = backStackEntry.arguments?.getString("slateId").orEmpty()
+            NoteScreen(
+                slateId = slateId,
+                uiState = noteState,
+                viewModel = viewModel,
+                isDark = homeState.darkMode,
+                onNavigateBack = {
+                    navController.popBackStack()
                 },
                 onLaunchDriveConsent = launchHomeConsentRef,
                 onLaunchDriveActivityConsent = launchHomeActivityConsentRef

@@ -43,6 +43,11 @@ enum class PageTemplate {
     CHECKLIST
 }
 
+enum class SlateMode {
+    CANVAS,
+    NOTE
+}
+
 enum class SyncStatus {
     SIGNED_OUT,
     SYNCED,
@@ -227,7 +232,9 @@ data class SlateSummary(
     val previewColorBgDark: Boolean = false,
     val version: Long = 1L,
     val folderId: String? = null,
-    val backupEnabled: Boolean = true
+    val backupEnabled: Boolean = true,
+    val mode: SlateMode = SlateMode.CANVAS,
+    val notePreview: String = ""
 )
 
 @Immutable
@@ -246,7 +253,10 @@ data class SlateDocument(
     val folderUpdatedAt: Long = 0L,
     val pageTemplate: PageTemplate = PageTemplate.BLANK,
     val templateUpdatedAt: Long = 0L,
-    val backupEnabled: Boolean = true
+    val backupEnabled: Boolean = true,
+    val mode: SlateMode = SlateMode.CANVAS,
+    val noteText: String = "",
+    val noteUpdatedAt: Long = updatedAt
 ) {
     fun contentBounds(): Rect? {
         var minX = Float.POSITIVE_INFINITY
@@ -321,13 +331,14 @@ val DefaultFavourites = listOf(
 )
 
 /**
- * Returns true when [title] is blank or matches the default placeholder name ("Untitled Slate" / "Untitled Slide")
+ * Returns true when [title] is blank or matches the default placeholder name ("Untitled Slate" / "Untitled Note" / "Untitled Slide")
  * so starting a rename automatically clears it for immediate typing.
  */
 fun isDefaultUntitledSlateTitle(title: String): Boolean {
     val trimmed = title.trim()
     return trimmed.isEmpty() ||
         trimmed.equals("Untitled Slate", ignoreCase = true) ||
+        trimmed.equals("Untitled Note", ignoreCase = true) ||
         trimmed.equals("Untitled Slide", ignoreCase = true)
 }
 
