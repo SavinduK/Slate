@@ -462,4 +462,60 @@ fun ZoomAndLockGlassPill(
     }
 }
 
+/**
+ * Bottom-Right Floating Liquid Glass Screen Coordinates Pill:
+ * Displays live world coordinates of the current screen viewport origin and returns to (0, 0) on tap.
+ */
+@Composable
+fun ScreenCoordinatesGlassPill(
+    zoomScale: Float,
+    panOffset: Offset,
+    onResetOrigin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalSlatePalette.current
+    val s = zoomScale.coerceAtLeast(0.05f)
+    val rawX = (-panOffset.x / s).roundToInt()
+    val rawY = (-panOffset.y / s).roundToInt()
+    val coordX = if (rawX == 0) 0 else rawX
+    val coordY = if (rawY == 0) 0 else rawY
+    val coordsLabel = "$coordX, $coordY"
+    val coordsDesc = stringResource(R.string.screen_coords_desc, coordX, coordY)
+    val isOffsetFromOrigin = coordX != 0 || coordY != 0
+
+    GlassCapsule(
+        cornerRadius = 999.dp,
+        modifier = modifier.testTag("screen_coordinates_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 72.dp, minHeight = 48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isOffsetFromOrigin) palette.glassBubbleActive else Color.Transparent
+                    )
+                    .clickable(onClick = onResetOrigin)
+                    .semantics { contentDescription = coordsDesc }
+                    .testTag("screen_coordinates_indicator"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = coordsLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = palette.textPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+            }
+        }
+    }
+}
+
+
 

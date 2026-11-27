@@ -1899,9 +1899,7 @@ fun BoardScreen(
                     } else {
                         uiState.favouritesOnLeft
                     }
-                    val bottomReservePx = navBarBottomPx + with(density) {
-                        (if (effectiveOnLeft) 78.dp else 20.dp).toPx()
-                    }
+                    val bottomReservePx = navBarBottomPx + with(density) { 78.dp.toPx() }
                     val maxTopYPx = (containerHeightPx - barHeightPx - bottomReservePx)
                         .coerceAtLeast(minTopYPx)
                     val verticalRangePx = (maxTopYPx - minTopYPx).coerceAtLeast(0f)
@@ -1950,7 +1948,7 @@ fun BoardScreen(
                             .pointerInput(Unit) {
                                 val touchSlop = viewConfiguration.touchSlop
                                 val leftBottomClearPx = 78.dp.toPx()
-                                val rightBottomClearPx = 20.dp.toPx()
+                                val rightBottomClearPx = 78.dp.toPx()
 
                                 awaitEachGesture {
                                     val down = awaitPointerEvent(PointerEventPass.Initial)
@@ -2113,6 +2111,17 @@ fun BoardScreen(
                         .align(Alignment.BottomStart)
                         .windowInsetsPadding(WindowInsets.navigationBars)
                         .padding(start = 16.dp, bottom = 16.dp)
+                )
+
+                // 8. BOTTOM-RIGHT FLOATING LIQUID GLASS SCREEN COORDINATES PILL
+                ScreenCoordinatesGlassPill(
+                    zoomScale = uiState.zoomScale,
+                    panOffset = uiState.panOffset,
+                    onResetOrigin = viewModel::resetPanToOrigin,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(end = 16.dp, bottom = 16.dp)
                 )
             }
         }
@@ -2441,8 +2450,8 @@ private fun PlacedImageInteractiveOverlay(
                     modifier = Modifier
                         .align(align)
                         .offset(
-                            x = if (isLeft) (-12).dp else 12.dp,
-                            y = if (isTop) (-12).dp else 12.dp
+                            x = if (isLeft) (-14).dp else 14.dp,
+                            y = if (isTop) (-14).dp else 14.dp
                         )
                         .size(28.dp)
                         .testTag("image_resize_touch_${item.id}_$idx")
@@ -2473,12 +2482,13 @@ private fun PlacedImageInteractiveOverlay(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(14.dp)
+                            .size(7.dp)
                             .testTag("image_resize_handle_${item.id}_$idx")
-                            .liquidGlass(shape = CircleShape)
+                            .clip(CircleShape)
+                            .background(Color(0xFF2563EB))
                             .border(
-                                width = 1.dp,
-                                color = Color(0xFF60A5FA).copy(alpha = 0.85f),
+                                width = 1.2.dp,
+                                color = Color.White,
                                 shape = CircleShape
                             )
                     )

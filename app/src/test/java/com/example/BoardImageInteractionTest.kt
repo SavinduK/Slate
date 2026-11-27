@@ -10,9 +10,12 @@ import android.view.View
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -127,14 +130,19 @@ class BoardImageInteractionTest {
         composeTestRule.waitForIdle()
         assertEquals(placed.id, vm.boardState.value.selectedImageId)
 
-        // Verify corner resize handles are visually compact (14.dp, strictly <= 16.5.dp)
+        // Verify corner resize handles are crisp 7.dp corner points (<= 8.5.dp)
         listOf(0, 2, 3).forEach { idx ->
             val bounds = composeTestRule
                 .onNodeWithTag("image_resize_handle_${placed.id}_$idx", useUnmergedTree = true)
                 .getUnclippedBoundsInRoot()
-            assertTrue("Handle $idx width should be <= 16.5.dp, was ${bounds.width}", bounds.width.value <= 16.5f)
-            assertTrue("Handle $idx height should be <= 16.5.dp, was ${bounds.height}", bounds.height.value <= 16.5f)
+            assertTrue("Handle $idx width should be <= 8.5.dp, was ${bounds.width}", bounds.width.value <= 8.5f)
+            assertTrue("Handle $idx height should be <= 8.5.dp, was ${bounds.height}", bounds.height.value <= 8.5f)
         }
+
+        // Verify bottom-right screen coordinates pill starts at "0, 0"
+        composeTestRule.onNodeWithTag("screen_coordinates_pill").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("screen_coordinates_indicator")
+            .assertTextEquals("0, 0")
 
         // Drag on the selected image with finger -> moves image and blocks canvas scroll
         val beforeImg = vm.boardState.value.images.first()
@@ -161,6 +169,26 @@ class BoardImageInteractionTest {
         composeTestRule.waitForIdle()
         assertEquals(Offset.Zero, vm.boardState.value.panOffset)
         assertEquals(1f, vm.boardState.value.zoomScale, 0.001f)
+
+        // Deselect image by tapping empty canvas, pan viewport, verify coordinates pill updates & tap resets to 0, 0
+        composeTestRule.onNodeWithTag("slate_board_canvas").performTouchInput {
+            down(Offset(40f, 700f))
+            advanceEventTime(30)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertNull(vm.boardState.value.selectedImageId)
+
+        vm.updateViewport(2.0f, Offset(-300f, -400f))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("screen_coordinates_indicator")
+            .assertTextEquals("150, 200")
+
+        composeTestRule.onNodeWithTag("screen_coordinates_indicator").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(Offset.Zero, vm.boardState.value.panOffset)
+        composeTestRule.onNodeWithTag("screen_coordinates_indicator")
+            .assertTextEquals("0, 0")
     }
 
     @Test

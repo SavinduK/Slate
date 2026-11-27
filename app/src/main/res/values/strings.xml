@@ -106,6 +106,7 @@
     <string name="shape_fill">Fill</string>
     <string name="shape_text_placeholder">Type in shape…</string>
     <string name="zoom_indicator_desc">Zoom level %1$s. Tap to reset to 100 percent</string>
+    <string name="screen_coords_desc">Screen coordinates X %1$d, Y %2$d. Tap to return to origin</string>
 
     <!-- Horizontal Folder Navigation Drawer -->
     <string name="action_open_drawer">Open folders drawer</string>

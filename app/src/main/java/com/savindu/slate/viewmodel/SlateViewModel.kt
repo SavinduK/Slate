@@ -1885,6 +1885,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resetPanToOrigin() {
+        _boardState.update { current ->
+            current.copy(panOffset = Offset.Zero)
+        }
+    }
+
     fun commitStroke(points: List<StrokePoint>, forceEraser: Boolean = false) {
         if (points.isEmpty()) return
         val s = _boardState.value
