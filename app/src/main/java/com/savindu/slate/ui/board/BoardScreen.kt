@@ -384,8 +384,11 @@ fun BoardScreen(
                                 }
 
                                 val downTime = System.currentTimeMillis()
+                                val downUptimeMs = firstDown.uptimeMillis
+                                var latestUptimeMs = downUptimeMs
                                 val isStylus = firstDown.type == PointerType.Stylus ||
                                     firstDown.type == PointerType.Eraser
+                                val isTouchFinger = firstDown.type == PointerType.Touch
                                 val sPenHoldEraseStroke = isStylusHoldEraseActive(
                                     pointerType = firstDown.type,
                                     buttons = firstEvent.buttons,
@@ -401,12 +404,11 @@ fun BoardScreen(
                                 var isLassoDrawingMode = false
                                 var isMovingSelectionMode = false
                                 var isShapeDrawingMode = false
+                                var imageTransformStarted = false
                                 var accumulatedMoveWorld = Offset.Zero
                                 var deferredLineErasePending = false
                                 val longPressTimeoutMs = 420L
                                 val longPressSlopPx = 12.dp.toPx()
-                                var longPressEligible = !sPenHoldEraseStroke
-                                var longPressTriggered = false
                                 val startScreenPos = firstDown.position
 
                                 if (canvasPastePrompt != null) {
@@ -428,7 +430,6 @@ fun BoardScreen(
                                 val allowFingerDraw = currentState.fingerDraws
                                 val isSelectTool = currentState.activeTool == ToolType.SELECT
                                 val isShapeTool = currentState.activeTool == ToolType.SHAPE
-                                val isDrawingInput = isStylus || firstDown.type == PointerType.Mouse || allowFingerDraw
                                 var lastStrokeSampleTimeMs = firstDown.uptimeMillis
                                 var lastStrokeScreenPos = startScreenPos
                                 var smoothedPointerSpeed = 0f
@@ -438,6 +439,31 @@ fun BoardScreen(
                                     currentState.zoomScale,
                                     currentState.panOffset
                                 )
+
+                                val selectedImg = currentState.selectedImageId?.let { selId ->
+                                    currentState.images.firstOrNull { it.id == selId }
+                                }
+                                val hitImageAtDown = currentState.images.lastOrNull {
+                                    containsPointInPlacedImage(it, startWorld)
+                                }
+                                val imageMovePadWorld = 20f / currentState.zoomScale.coerceAtLeast(0.2f)
+                                val isMovingSelectedImageMode = selectedImg != null &&
+                                    isTouchFinger &&
+                                    !sPenHoldEraseStroke &&
+                                    !isSelectTool &&
+                                    containsPointInPlacedImage(
+                                        selectedImg,
+                                        startWorld,
+                                        extraWorldPad = imageMovePadWorld
+                                    )
+                                val blockCanvasScroll = selectedImg != null
+                                val isDrawingInput = if (selectedImg != null && isTouchFinger) {
+                                    false
+                                } else {
+                                    isStylus || firstDown.type == PointerType.Mouse || allowFingerDraw
+                                }
+                                var longPressEligible = !sPenHoldEraseStroke && !(selectedImg != null && isTouchFinger)
+                                var longPressTriggered = false
 
                                 if (sPenHoldEraseStroke) {
                                     firstDown.consume()
@@ -462,6 +488,8 @@ fun BoardScreen(
                                     } else {
                                         livePoints.add(p0)
                                     }
+                                } else if (isMovingSelectedImageMode) {
+                                    firstDown.consume()
                                 } else if (isSelectTool) {
                                     firstDown.consume()
                                     val existingBounds = currentState.selectionBoundsWorld
@@ -477,7 +505,7 @@ fun BoardScreen(
                                         liveLassoPoints.clear()
                                         liveLassoPoints.add(startWorld)
                                     }
-                                } else if (isShapeTool) {
+                                } else if (isShapeTool && !(blockCanvasScroll && isTouchFinger)) {
                                     firstDown.consume()
                                     isShapeDrawingMode = true
                                     liveShapeDrag = startWorld to startWorld
@@ -513,12 +541,13 @@ fun BoardScreen(
                                     } else {
                                         livePoints.add(p0)
                                     }
-                                } else if (!currentState.zoomLocked) {
+                                } else if (!currentState.zoomLocked && !blockCanvasScroll) {
                                     singleFingerPanMode = true
                                 }
 
                                 var prevCentroid: Offset? = if (singleFingerPanMode) startScreenPos else null
                                 var prevSpan: Float? = null
+                                var prevAngleDeg: Float? = null
                                 var lastMoveScreenPos: Offset = startScreenPos
 
                                 while (true) {
@@ -562,6 +591,9 @@ fun BoardScreen(
                                         continue
                                     }
 
+                                    event.changes.maxOfOrNull { it.uptimeMillis }?.let { ts ->
+                                        if (ts > latestUptimeMs) latestUptimeMs = ts
+                                    }
                                     val activeChanges = event.changes.filter { it.pressed }
                                     if (activeChanges.isEmpty()) break
 
@@ -612,8 +644,68 @@ fun BoardScreen(
                                             null
                                         }
 
+                                        val angleDeg = if (activeChanges.size >= 2) {
+                                            val p0 = activeChanges[0].position
+                                            val p1 = activeChanges[1].position
+                                            Math.toDegrees(
+                                                kotlin.math.atan2(
+                                                    (p1.y - p0.y).toDouble(),
+                                                    (p1.x - p0.x).toDouble()
+                                                )
+                                            ).toFloat()
+                                        } else {
+                                            null
+                                        }
+
+                                        val activeSelectedImg = currentState.selectedImageId?.let { selId ->
+                                            currentState.images.firstOrNull { it.id == selId }
+                                        }
+
                                         val lastC = prevCentroid
-                                        if (lastC != null) {
+                                        if (activeSelectedImg != null || blockCanvasScroll) {
+                                            if (lastC != null) {
+                                                val panDelta = centroid - lastC
+                                                totalMovementPx += hypot(panDelta.x, panDelta.y)
+                                                if (span != null && prevSpan != null) {
+                                                    totalMovementPx += kotlin.math.abs(span - prevSpan!!)
+                                                }
+                                                if (totalMovementPx > longPressSlopPx) {
+                                                    longPressEligible = false
+                                                }
+
+                                                if (activeSelectedImg != null && isMovingSelectedImageMode) {
+                                                    val zoomFactor = if (span != null && prevSpan != null && prevSpan!! > 8f) {
+                                                        (span / prevSpan!!).coerceIn(0.85f, 1.18f)
+                                                    } else {
+                                                        1f
+                                                    }
+                                                    val rotDelta = if (angleDeg != null && prevAngleDeg != null) {
+                                                        var dRot = angleDeg - prevAngleDeg!!
+                                                        while (dRot > 180f) dRot -= 360f
+                                                        while (dRot < -180f) dRot += 360f
+                                                        dRot
+                                                    } else {
+                                                        0f
+                                                    }
+                                                    if (totalMovementPx > 4f ||
+                                                        kotlin.math.abs(zoomFactor - 1f) > 0.005f ||
+                                                        kotlin.math.abs(rotDelta) > 0.4f
+                                                    ) {
+                                                        if (!imageTransformStarted) {
+                                                            viewModel.beginObjectTransformSnapshot()
+                                                            imageTransformStarted = true
+                                                        }
+                                                        val s = currentState.zoomScale.coerceAtLeast(0.05f)
+                                                        viewModel.transformPlacedImage(
+                                                            id = activeSelectedImg.id,
+                                                            panDeltaWorld = Offset(panDelta.x / s, panDelta.y / s),
+                                                            scaleFactor = zoomFactor,
+                                                            rotationDeltaDeg = rotDelta
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else if (lastC != null) {
                                             val panDelta = centroid - lastC
                                             totalMovementPx += hypot(panDelta.x, panDelta.y)
                                             if (totalMovementPx > longPressSlopPx) {
@@ -652,7 +744,30 @@ fun BoardScreen(
 
                                         prevCentroid = centroid
                                         prevSpan = span
+                                        prevAngleDeg = angleDeg
                                         activeChanges.forEach { if (it.positionChanged()) it.consume() }
+                                    } else if (isMovingSelectedImageMode && !switchedToTransform) {
+                                        val img = selectedImg!!
+                                        val pointer = activeChanges.first()
+                                        val deltaPx = hypot(
+                                            pointer.position.x - startScreenPos.x,
+                                            pointer.position.y - startScreenPos.y
+                                        )
+                                        totalMovementPx = max(totalMovementPx, deltaPx)
+                                        val stepScreen = pointer.position - lastMoveScreenPos
+                                        lastMoveScreenPos = pointer.position
+                                        if (totalMovementPx > 3f &&
+                                            (kotlin.math.abs(stepScreen.x) > 0.1f || kotlin.math.abs(stepScreen.y) > 0.1f)
+                                        ) {
+                                            if (!imageTransformStarted) {
+                                                viewModel.beginObjectTransformSnapshot()
+                                                imageTransformStarted = true
+                                            }
+                                            val s = currentState.zoomScale.coerceAtLeast(0.05f)
+                                            val stepWorld = Offset(stepScreen.x / s, stepScreen.y / s)
+                                            viewModel.transformPlacedImage(img.id, stepWorld, 1f, 0f)
+                                        }
+                                        pointer.consume()
                                     } else if (!sPenHoldEraseStroke && isSelectTool && !switchedToTransform) {
                                         val pointer = activeChanges.first()
                                         val deltaPx = hypot(
@@ -833,14 +948,18 @@ fun BoardScreen(
                                         }
                                     }
 
-                                    val nextPressedCount = event.changes.count { it.pressed }
-                                    if (nextPressedCount != activeChanges.size) {
+                                    val nextActive = event.changes.filter { it.pressed }
+                                    if (nextActive.size != activeChanges.size) {
                                         prevCentroid = null
                                         prevSpan = null
+                                        prevAngleDeg = null
+                                        if (nextActive.size == 1) {
+                                            lastMoveScreenPos = nextActive.first().position
+                                        }
                                     }
                                 }
 
-                                val elapsedMs = System.currentTimeMillis() - downTime
+                                val elapsedMs = (latestUptimeMs - downUptimeMs).coerceAtLeast(0L)
                                 eraserCursorWorld = null
                                 val commitForceEraser = sPenHoldEraseStroke
                                 isLiveSPenErase = false
@@ -852,6 +971,19 @@ fun BoardScreen(
                                     selectionDragOffsetWorld = Offset.Zero
                                     deferredLineErasePending = false
                                     viewModel.setActivelyDrawing(false)
+                                } else if (isMovingSelectedImageMode) {
+                                    livePoints.clear()
+                                    liveLassoPoints.clear()
+                                    liveShapeDrag = null
+                                    selectionDragOffsetWorld = Offset.Zero
+                                    viewModel.setActivelyDrawing(false)
+                                    if (!imageTransformStarted && elapsedMs < 340L && totalMovementPx < 26f) {
+                                        if (maxPointersSeen == 2) {
+                                            viewModel.undo()
+                                        } else if (maxPointersSeen == 3) {
+                                            viewModel.redo()
+                                        }
+                                    }
                                 } else if (!switchedToTransform && !commitForceEraser && isShapeDrawingMode) {
                                     val drag = liveShapeDrag
                                     liveShapeDrag = null
@@ -884,10 +1016,24 @@ fun BoardScreen(
                                     viewModel.eraseLineAt(startWorld.x, startWorld.y)
                                     viewModel.setActivelyDrawing(false)
                                 } else if (!switchedToTransform && livePoints.isNotEmpty()) {
-                                    val committed = livePoints.toList()
-                                    livePoints.clear()
-                                    viewModel.commitStroke(committed, forceEraser = commitForceEraser)
-                                    viewModel.setActivelyDrawing(false)
+                                    val isQuickFingerTapOnUnselectedImage = isTouchFinger &&
+                                        !isStylus &&
+                                        selectedImg == null &&
+                                        hitImageAtDown != null &&
+                                        livePoints.size <= 1 &&
+                                        totalMovementPx < 12f &&
+                                        elapsedMs < 280L &&
+                                        currentState.activeTool != ToolType.ERASER
+                                    if (isQuickFingerTapOnUnselectedImage) {
+                                        livePoints.clear()
+                                        viewModel.setActivelyDrawing(false)
+                                        viewModel.selectPlacedImage(hitImageAtDown!!.id)
+                                    } else {
+                                        val committed = livePoints.toList()
+                                        livePoints.clear()
+                                        viewModel.commitStroke(committed, forceEraser = commitForceEraser)
+                                        viewModel.setActivelyDrawing(false)
+                                    }
                                 } else {
                                     liveLassoPoints.clear()
                                     liveShapeDrag = null
@@ -903,8 +1049,13 @@ fun BoardScreen(
                                                     currentState.zoomScale,
                                                     currentState.panOffset
                                                 )
+                                                val tappedImg = currentState.images.lastOrNull {
+                                                    containsPointInPlacedImage(it, tapWorld)
+                                                }
                                                 if (currentState.activeTool == ToolType.TEXT) {
                                                     viewModel.addOrSelectTextBoxAt(tapWorld.x, tapWorld.y)
+                                                } else if (tappedImg != null && currentState.activeTool != ToolType.ERASER) {
+                                                    viewModel.selectPlacedImage(tappedImg.id)
                                                 } else {
                                                     focusManager.clearFocus()
                                                     viewModel.dismissPopoversAndSelections()
@@ -1221,7 +1372,6 @@ fun BoardScreen(
                         zoomScale = uiState.zoomScale,
                         panOffset = uiState.panOffset,
                         enabled = !uiState.isActivelyDrawing && uiState.activeTool != ToolType.SELECT,
-                        onSelect = { viewModel.selectPlacedImage(imageItem.id) },
                         onStartTransform = { viewModel.beginObjectTransformSnapshot() },
                         onTransform = { panDeltaW, scaleF, rotDeg ->
                             viewModel.transformPlacedImage(imageItem.id, panDeltaW, scaleF, rotDeg)
@@ -2214,11 +2364,14 @@ private fun PlacedImageInteractiveOverlay(
     zoomScale: Float,
     panOffset: Offset,
     enabled: Boolean,
-    onSelect: () -> Unit,
     onStartTransform: () -> Unit,
     onTransform: (panWorld: Offset, scaleFactor: Float, rotationDeg: Float) -> Unit,
     onDelete: () -> Unit
 ) {
+    // Interior of placed images must never capture pointer input so stylus/finger writing passes
+    // straight through to the Canvas, while finger drag on a selected image is handled on Canvas.
+    if (!isSelected || !enabled) return
+
     val density = LocalDensity.current
     val screenLeft = item.x * zoomScale + panOffset.x
     val screenTop = item.y * zoomScale + panOffset.y
@@ -2230,8 +2383,6 @@ private fun PlacedImageInteractiveOverlay(
     val widthDp = with(density) { screenW.toDp() }
     val heightDp = with(density) { screenH.toDp() }
 
-    val currentZoom by rememberUpdatedState(zoomScale)
-
     Box(
         modifier = Modifier
             .offset { IntOffset(screenLeft.roundToInt(), screenTop.roundToInt()) }
@@ -2241,110 +2392,95 @@ private fun PlacedImageInteractiveOverlay(
                 scaleY = item.scale
                 rotationZ = item.rotation
             }
-            .then(
-                if (enabled) {
-                    Modifier
-                        .pointerInput(item.id, isSelected) {
-                            detectTapGestures(onTap = { onSelect() })
-                        }
-                        .then(
-                            if (isSelected) {
-                                Modifier.pointerInput(item.id) {
-                                    var started = false
-                                    detectTransformGestures { _, pan, zoom, rotation ->
-                                        if (!started) {
-                                            onStartTransform()
-                                            started = true
-                                        }
-                                        val worldDelta = Offset(
-                                            pan.x / currentZoom.coerceAtLeast(0.1f),
-                                            pan.y / currentZoom.coerceAtLeast(0.1f)
-                                        )
-                                        onTransform(worldDelta, zoom, rotation)
-                                    }
-                                }
-                            } else {
-                                Modifier
-                            }
-                        )
-                } else {
-                    Modifier
-                }
-            )
+            .testTag("image_selection_box_${item.id}")
     ) {
-        if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .border(
-                        width = 1.6.dp,
-                        brush = Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.90f),
-                                Color(0xFF60A5FA).copy(alpha = 0.80f)
-                            )
-                        ),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-            )
-
-            val alignments = listOf(
-                Alignment.TopStart,
-                Alignment.TopEnd,
-                Alignment.BottomStart,
-                Alignment.BottomEnd
-            )
-            alignments.forEachIndexed { idx, align ->
-                if (idx == 1) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 12.dp, y = (-12).dp)
-                            .size(32.dp)
-                            .liquidGlass(shape = CircleShape)
-                            .clickable(onClick = onDelete),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        SlateVectorIcon(
-                            icon = SlateIconType.CLOSE,
-                            contentDescription = stringResource(R.string.delete_item),
-                            size = 16.dp,
-                            tint = Color(0xFFE11D48)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(
+                    width = 1.4.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.90f),
+                            Color(0xFF60A5FA).copy(alpha = 0.80f)
                         )
-                    }
-                } else {
+                    ),
+                    shape = RoundedCornerShape(16.dp)
+                )
+        )
+
+        val alignments = listOf(
+            Alignment.TopStart,
+            Alignment.TopEnd,
+            Alignment.BottomStart,
+            Alignment.BottomEnd
+        )
+        alignments.forEachIndexed { idx, align ->
+            if (idx == 1) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 11.dp, y = (-11).dp)
+                        .size(26.dp)
+                        .testTag("image_delete_button_${item.id}")
+                        .liquidGlass(shape = CircleShape)
+                        .clickable(onClick = onDelete),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SlateVectorIcon(
+                        icon = SlateIconType.CLOSE,
+                        contentDescription = stringResource(R.string.delete_item),
+                        size = 13.dp,
+                        tint = Color(0xFFE11D48)
+                    )
+                }
+            } else {
+                val isLeft = align == Alignment.TopStart || align == Alignment.BottomStart
+                val isTop = align == Alignment.TopStart
+                Box(
+                    modifier = Modifier
+                        .align(align)
+                        .offset(
+                            x = if (isLeft) (-12).dp else 12.dp,
+                            y = if (isTop) (-12).dp else 12.dp
+                        )
+                        .size(28.dp)
+                        .testTag("image_resize_touch_${item.id}_$idx")
+                        .pointerInput(item.id, idx) {
+                            var started = false
+                            detectDragGestures(
+                                onDragStart = {
+                                    if (!started) {
+                                        onStartTransform()
+                                        started = true
+                                    }
+                                },
+                                onDragEnd = { started = false },
+                                onDragCancel = { started = false },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val signX = if (align == Alignment.BottomEnd) 1f else -1f
+                                    val signY = if (align == Alignment.TopStart) -1f else 1f
+                                    val diag = (dragAmount.x * signX + dragAmount.y * signY) * 0.5f
+                                    val baseSpan = max(60f, hypot(screenW, screenH) * 0.5f)
+                                    val scaleFactor = (1f + diag / baseSpan).coerceIn(0.85f, 1.18f)
+                                    val rotDelta = ((dragAmount.y * signX - dragAmount.x * signY) / baseSpan) * 14f
+                                    onTransform(Offset.Zero, scaleFactor, rotDelta)
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
                     Box(
                         modifier = Modifier
-                            .align(align)
-                            .offset(
-                                x = if (align == Alignment.TopStart || align == Alignment.BottomStart) (-10).dp else 10.dp,
-                                y = if (align == Alignment.TopStart) (-10).dp else 10.dp
-                            )
-                            .size(24.dp)
+                            .size(14.dp)
+                            .testTag("image_resize_handle_${item.id}_$idx")
                             .liquidGlass(shape = CircleShape)
-                            .pointerInput(item.id, idx) {
-                                var started = false
-                                detectDragGestures(
-                                    onDragStart = {
-                                        if (!started) {
-                                            onStartTransform()
-                                            started = true
-                                        }
-                                    },
-                                    onDragEnd = { started = false },
-                                    onDragCancel = { started = false },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        val signX = if (align == Alignment.BottomEnd) 1f else -1f
-                                        val signY = if (align == Alignment.TopStart) -1f else 1f
-                                        val diag = (dragAmount.x * signX + dragAmount.y * signY) * 0.5f
-                                        val baseSpan = max(60f, hypot(screenW, screenH) * 0.5f)
-                                        val scaleFactor = (1f + diag / baseSpan).coerceIn(0.85f, 1.18f)
-                                        val rotDelta = ((dragAmount.y * signX - dragAmount.x * signY) / baseSpan) * 14f
-                                        onTransform(Offset.Zero, scaleFactor, rotDelta)
-                                    }
-                                )
-                            }
+                            .border(
+                                width = 1.dp,
+                                color = Color(0xFF60A5FA).copy(alpha = 0.85f),
+                                shape = CircleShape
+                            )
                     )
                 }
             }
@@ -2839,6 +2975,25 @@ private fun buildTextWorldLayout(
         padTopWorld = padTopW,
         charBoundsWorld = charRects
     )
+}
+
+private fun containsPointInPlacedImage(
+    item: PlacedImageItem,
+    worldPoint: Offset,
+    extraWorldPad: Float = 0f
+): Boolean {
+    val cx = item.x + item.width * 0.5f
+    val cy = item.y + item.height * 0.5f
+    val dx = worldPoint.x - cx
+    val dy = worldPoint.y - cy
+    val rad = Math.toRadians((-item.rotation).toDouble())
+    val cosR = kotlin.math.cos(rad).toFloat()
+    val sinR = kotlin.math.sin(rad).toFloat()
+    val localX = dx * cosR - dy * sinR
+    val localY = dx * sinR + dy * cosR
+    val halfW = (item.width * item.scale) * 0.5f + extraWorldPad
+    val halfH = (item.height * item.scale) * 0.5f + extraWorldPad
+    return kotlin.math.abs(localX) <= halfW && kotlin.math.abs(localY) <= halfH
 }
 
 private fun screenToWorld(screenPos: Offset, scale: Float, panOffset: Offset): Offset {
