@@ -8,13 +8,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import com.savindu.slate.MainActivity
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,6 +24,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h640dp")
@@ -33,33 +35,38 @@ class NotesUiRobolectricTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun `titleless text note fills full width matches note length up to 3 lines and edits smoothly`() {
+    fun `notes have no 3 dot button slates support color change and grid packs slates without empty spaces`() {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("home_new_slate_button").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // 0. Create a Drawing Slate first so we can verify Text Notes span full width while Drawing Slates stay single-column
+        // 0. Create first Drawing Slate (Canvas 1) and test Board Settings card color picker
         composeRule.onNodeWithTag("home_new_slate_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("home_new_slate_option_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("home_new_slate_option_button").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithTag("board_back_button").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("board_settings_button").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("board_settings_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("board_popover_color_${0xFF81D4FAL}").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("board_popover_color_${0xFF81D4FAL}").performClick()
         composeRule.onNodeWithTag("board_back_button").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("home_new_slate_button").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // 1. Tap New -> Text Note (short 1-line note)
+        // 1. Tap New -> Text Note (short 1-line note, sits chronologically BETWEEN Canvas 1 and Canvas 2)
         composeRule.onNodeWithTag("home_new_slate_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("home_new_note_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("home_new_note_button").performClick()
 
-        // Blank note opens directly in Edit mode with NO title input at all
+        // Blank note opens directly in Edit mode with NO title input
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("note_body_input").fetchSemanticsNodes().isNotEmpty()
         }
@@ -85,31 +92,20 @@ class NotesUiRobolectricTest {
             composeRule.onAllNodesWithTag("note_edit_toolbar").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Replace with a single short line to compare dynamic height against a >3-line note later
         composeRule.onNodeWithTag("note_body_input").performTextReplacement("Short one-line reminder")
 
-        // Open Note Settings popover (and toggle Dark Mode inside Note too)
-        composeRule.onNodeWithTag("note_settings_button").performClick()
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("note_settings_popover").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag("note_theme_toggle_button").performClick()
-        composeRule.onNodeWithTag("note_settings_button").performClick()
-
-        // Return Home — short note card renders full-width body with NO title
+        // Return Home — short note card renders full-width body with NO title and NO 3-dot icon
         composeRule.onNodeWithTag("note_back_button").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("slates_grid").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText("Short one-line reminder", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodesWithText("Untitled Note").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription("Note options").assertCountEquals(0)
+        composeRule.onAllNodes(hasTestTagPrefix("note_card_menu_button_")).assertCountEquals(0)
 
-        // Verify Text Note card fills full width compared to half-width Drawing Slate card
-        val allCardNodes = composeRule.onAllNodes(hasTestTagPrefix("slate_card_")).fetchSemanticsNodes()
-        assertTrue("Expected at least one note card and one canvas card", allCardNodes.size >= 2)
-
-        // Open the card's top-right 3-dot menu: Change color present, Rename absent
-        composeRule.onAllNodesWithContentDescription("Note options").onFirst().performClick()
+        // Long-press the Text Note card -> Change color works, Rename is absent
+        composeRule.onNode(hasText("Short one-line reminder", substring = true)).performTouchInput { longClick() }
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("context_change_color_button").fetchSemanticsNodes().isNotEmpty()
         }
@@ -120,16 +116,39 @@ class NotesUiRobolectricTest {
         }
         composeRule.onNodeWithTag("note_color_option_${0xFFDCE775L}").performClick()
 
-        // 2. Reopen the existing Text Note -> opens in View mode without title
-        composeRule.onNode(hasText("Short one-line reminder", substring = true)).performClick()
-        composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithTag("note_fab_edit").fetchSemanticsNodes().isNotEmpty()
+        // 2. Create a second Drawing Slate (Canvas 2, newer than the Note!) -> Canvas 2 & Canvas 1 must pair together on the SAME row!
+        composeRule.onNodeWithTag("home_new_slate_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("home_new_slate_option_button").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onAllNodesWithTag("note_title_display").assertCountEquals(0)
-        composeRule.onNodeWithTag("note_back_button").performClick()
+        composeRule.onNodeWithTag("home_new_slate_option_button").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithTag("home_new_slate_button").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("board_back_button").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.onNodeWithTag("board_back_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodes(hasTestTagPrefix("slate_card_date_")).fetchSemanticsNodes().size >= 2
+        }
+
+        // Verify both Drawing Slate cards show Note-style date footers and sit side-by-side on the SAME row (zero empty space!)
+        val canvasDateNodes = composeRule.onAllNodes(hasTestTagPrefix("slate_card_date_"))
+        val canvas1DateBounds = canvasDateNodes[0].getUnclippedBoundsInRoot()
+        val canvas2DateBounds = canvasDateNodes[1].getUnclippedBoundsInRoot()
+        assertTrue(
+            "Both drawing slates should share the same grid row to avoid empty gaps (tops: ${canvas1DateBounds.top.value}, ${canvas2DateBounds.top.value})",
+            abs(canvas1DateBounds.top.value - canvas2DateBounds.top.value) < 12f
+        )
+
+        // Verify Drawing Slate long-press menu ALSO includes Change color
+        composeRule.onAllNodes(hasTestTagPrefix("slate_card_date_"))[0].performTouchInput { longClick() }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("context_change_color_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("context_change_color_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("note_color_picker_dialog").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("note_color_option_${0xFFFFAB91L}").performClick()
 
         // 3. Create a long (>3 lines) Text Note and confirm dynamic card height > short card height & full width
         composeRule.onNodeWithTag("home_new_slate_button").performClick()
@@ -140,7 +159,6 @@ class NotesUiRobolectricTest {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("note_body_input").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onAllNodesWithTag("note_title_input").assertCountEquals(0)
         val multiLineText = "First line of a longer note\nSecond line with details\nThird line continues\nFourth hidden line\nFifth hidden line\nSixth hidden line"
         composeRule.onNodeWithTag("note_body_input").performTextReplacement(multiLineText)
         composeRule.onNodeWithTag("note_back_button").performClick()

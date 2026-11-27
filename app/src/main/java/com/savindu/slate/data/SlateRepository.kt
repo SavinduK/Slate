@@ -89,26 +89,47 @@ class SlateRepository(private val context: Context) {
             if (noteDocsFile.exists()) {
                 DataInputStream(BufferedInputStream(FileInputStream(noteDocsFile))).use { inp ->
                     val firstInt = inp.readInt()
-                    if (firstInt == NOTE_DOCS_MAGIC_V2) {
-                        val count = inp.readInt().coerceIn(0, 10000)
-                        repeat(count) {
-                            val id = inp.readUTF()
-                            val preview = inp.readUTF()
-                            val colorArgb = inp.readLong()
-                            if (id.isNotBlank()) {
-                                notePreviews[id] = preview
-                                if (colorArgb != 0L) {
+                    when (firstInt) {
+                        NOTE_DOCS_MAGIC_V3 -> {
+                            val previewCount = inp.readInt().coerceIn(0, 10000)
+                            repeat(previewCount) {
+                                val id = inp.readUTF()
+                                val preview = inp.readUTF()
+                                if (id.isNotBlank()) {
+                                    notePreviews[id] = preview
+                                }
+                            }
+                            val colorCount = inp.readInt().coerceIn(0, 10000)
+                            repeat(colorCount) {
+                                val id = inp.readUTF()
+                                val colorArgb = inp.readLong()
+                                if (id.isNotBlank() && colorArgb != 0L) {
                                     noteCardColors[id] = colorArgb
                                 }
                             }
                         }
-                    } else {
-                        val count = firstInt.coerceIn(0, 10000)
-                        repeat(count) {
-                            val id = inp.readUTF()
-                            val preview = inp.readUTF()
-                            if (id.isNotBlank()) {
-                                notePreviews[id] = preview
+                        NOTE_DOCS_MAGIC_V2 -> {
+                            val count = inp.readInt().coerceIn(0, 10000)
+                            repeat(count) {
+                                val id = inp.readUTF()
+                                val preview = inp.readUTF()
+                                val colorArgb = inp.readLong()
+                                if (id.isNotBlank()) {
+                                    notePreviews[id] = preview
+                                    if (colorArgb != 0L) {
+                                        noteCardColors[id] = colorArgb
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            val count = firstInt.coerceIn(0, 10000)
+                            repeat(count) {
+                                val id = inp.readUTF()
+                                val preview = inp.readUTF()
+                                if (id.isNotBlank()) {
+                                    notePreviews[id] = preview
+                                }
                             }
                         }
                     }
@@ -136,6 +157,7 @@ class SlateRepository(private val context: Context) {
         private const val FORMAT_VERSION_V9 = 9
         private const val FORMAT_VERSION_V10 = 10
         private const val NOTE_DOCS_MAGIC_V2 = -0x534E4F54
+        private const val NOTE_DOCS_MAGIC_V3 = -0x534E4F53
         private const val PREFS_MAGIC = 0x53505246 // "SPRF"
         private const val FOLDERS_MAGIC = 0x53464C44 // "SFLD"
         private const val FOLDERS_VERSION = 1
@@ -1134,12 +1156,16 @@ class SlateRepository(private val context: Context) {
             DataOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { out ->
                 val snapshot = synchronized(notePreviews) { notePreviews.toMap() }
                 val colorSnapshot = synchronized(noteCardColors) { noteCardColors.toMap() }
-                out.writeInt(NOTE_DOCS_MAGIC_V2)
+                out.writeInt(NOTE_DOCS_MAGIC_V3)
                 out.writeInt(snapshot.size)
                 for ((id, preview) in snapshot) {
                     out.writeUTF(id)
                     out.writeUTF(preview)
-                    out.writeLong(colorSnapshot[id] ?: 0L)
+                }
+                out.writeInt(colorSnapshot.size)
+                for ((id, colorArgb) in colorSnapshot) {
+                    out.writeUTF(id)
+                    out.writeLong(colorArgb)
                 }
             }
             tmp.renameTo(noteDocsFile)
@@ -1160,13 +1186,15 @@ class SlateRepository(private val context: Context) {
             writeSlateBinaryOnlyUnlocked(updated)
             if (updated.mode == SlateMode.NOTE) {
                 notePreviews.putIfAbsent(slateId, extractNotePreviewSnippet(updated.noteText))
-                if (colorArgb != 0L) {
-                    noteCardColors[slateId] = colorArgb
-                } else {
-                    noteCardColors.remove(slateId)
-                }
-                saveNotePreviewsUnlocked()
+            } else {
+                notePreviews.remove(slateId)
             }
+            if (colorArgb != 0L) {
+                noteCardColors[slateId] = colorArgb
+            } else {
+                noteCardColors.remove(slateId)
+            }
+            saveNotePreviewsUnlocked()
             try {
                 val prefs = loadPreferencesUnlocked()
                 if (prefs.saveToExternalFolder && externalDir != null) {
@@ -1516,13 +1544,12 @@ class SlateRepository(private val context: Context) {
 
             if (docToWrite.mode == SlateMode.NOTE) {
                 notePreviews[docToWrite.id] = extractNotePreviewSnippet(docToWrite.noteText)
-                if (docToWrite.noteColorArgb != 0L) {
-                    noteCardColors[docToWrite.id] = docToWrite.noteColorArgb
-                } else {
-                    noteCardColors.remove(docToWrite.id)
-                }
             } else {
                 notePreviews.remove(docToWrite.id)
+            }
+            if (docToWrite.noteColorArgb != 0L) {
+                noteCardColors[docToWrite.id] = docToWrite.noteColorArgb
+            } else {
                 noteCardColors.remove(docToWrite.id)
             }
             saveNotePreviewsUnlocked()

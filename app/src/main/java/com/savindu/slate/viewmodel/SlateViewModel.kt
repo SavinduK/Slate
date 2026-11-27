@@ -240,9 +240,10 @@ data class BoardUiState(
     // Drive Sync state
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
 
-    // Pen auto-straighten & cloud backup toggles
+    // Pen auto-straighten & cloud backup toggles & card color
     val autoStraightenLines: Boolean = false,
     val backupEnabled: Boolean = true,
+    val noteColorArgb: Long = 0L,
 
     // Feedback indicators
     val showSavedBadge: Boolean = false,
@@ -341,6 +342,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
     private var openDocFolderUpdatedAt: Long = 0L
     private var openDocPageTemplate: PageTemplate = PageTemplate.BLANK
     private var openDocTemplateUpdatedAt: Long = 0L
+    private var openDocColorUpdatedAt: Long = 0L
 
     // Internal rich board clipboard (strokes, text boxes, placed images) for Hold -> Copy / Paste
     private var internalClipboardSnapshot: BoardSnapshot? = null
@@ -441,6 +443,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         openDocFolderUpdatedAt = latest.folderUpdatedAt
         openDocPageTemplate = latest.pageTemplate
         openDocTemplateUpdatedAt = latest.templateUpdatedAt
+        openDocColorUpdatedAt = latest.noteColorUpdatedAt
         sessionDeletedItemIds.clear()
         sessionDeletedItemIds.putAll(latest.deletedItemIds)
         _boardState.update { prev ->
@@ -450,7 +453,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 texts = latest.texts,
                 images = latest.images,
                 shapes = latest.shapes,
-                pageTemplate = latest.pageTemplate
+                pageTemplate = latest.pageTemplate,
+                backupEnabled = latest.backupEnabled,
+                noteColorArgb = latest.noteColorArgb
             )
         }
     }
@@ -799,8 +804,30 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     noteOpenDocVersion = max(noteOpenDocVersion, updated.version)
                     _noteState.update { it.copy(noteColorArgb = updated.noteColorArgb) }
                 }
+                if (_boardState.value.slateId == slateId) {
+                    openDocColorUpdatedAt = updated.noteColorUpdatedAt
+                    openDocVersion = max(openDocVersion, updated.version)
+                    _boardState.update { it.copy(noteColorArgb = updated.noteColorArgb) }
+                }
                 syncEngine.onLocalSlateSaved(slateId)
             }
+            refreshSlates()
+        }
+    }
+
+    fun setCurrentBoardColor(colorArgb: Long) {
+        val currentId = _boardState.value.slateId
+        if (currentId.isBlank()) return
+        val now = System.currentTimeMillis()
+        openDocColorUpdatedAt = now
+        _boardState.update { it.copy(noteColorArgb = colorArgb) }
+        viewModelScope.launch {
+            val updated = repository.setNoteCardColor(currentId, colorArgb)
+            if (updated != null && _boardState.value.slateId == currentId) {
+                openDocVersion = max(openDocVersion, updated.version)
+                openDocColorUpdatedAt = updated.noteColorUpdatedAt
+            }
+            syncEngine.onLocalSlateSaved(currentId)
             refreshSlates()
         }
     }
@@ -1056,6 +1083,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             openDocFolderUpdatedAt = doc.folderUpdatedAt
             openDocPageTemplate = doc.pageTemplate
             openDocTemplateUpdatedAt = doc.templateUpdatedAt
+            openDocColorUpdatedAt = doc.noteColorUpdatedAt
             isDirty = false
 
             val isDark = _homeState.value.darkMode
@@ -1090,7 +1118,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     penColor = if (prev.penColor == 0xFF181C24L || prev.penColor == 0xFFF4F7FCL) defaultInk else prev.penColor,
                     textColor = if (prev.textColor == 0xFF181C24L || prev.textColor == 0xFFF4F7FCL) defaultInk else prev.textColor,
                     shapeColor = if (prev.shapeColor == 0xFF181C24L || prev.shapeColor == 0xFFF4F7FCL) defaultInk else prev.shapeColor,
-                    backupEnabled = doc.backupEnabled
+                    backupEnabled = doc.backupEnabled,
+                    noteColorArgb = doc.noteColorArgb
                 )
             }
             startAutoSaveLoop()
@@ -1177,7 +1206,10 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             folderId = openDocFolderId,
             folderUpdatedAt = openDocFolderUpdatedAt,
             pageTemplate = s.pageTemplate,
-            templateUpdatedAt = openDocTemplateUpdatedAt
+            templateUpdatedAt = openDocTemplateUpdatedAt,
+            backupEnabled = s.backupEnabled,
+            noteColorArgb = s.noteColorArgb,
+            noteColorUpdatedAt = openDocColorUpdatedAt
         )
         val saved = repository.saveSlate(doc, isDarkCanvas = _homeState.value.darkMode)
         openDocVersion = saved.version
@@ -1186,6 +1218,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         openDocFolderUpdatedAt = saved.folderUpdatedAt
         openDocPageTemplate = saved.pageTemplate
         openDocTemplateUpdatedAt = saved.templateUpdatedAt
+        openDocColorUpdatedAt = saved.noteColorUpdatedAt
         sessionDeletedItemIds.clear()
         sessionDeletedItemIds.putAll(saved.deletedItemIds)
         isDirty = false
@@ -2947,7 +2980,9 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             folderUpdatedAt = openDocFolderUpdatedAt,
             pageTemplate = s.pageTemplate,
             templateUpdatedAt = openDocTemplateUpdatedAt,
-            backupEnabled = s.backupEnabled
+            backupEnabled = s.backupEnabled,
+            noteColorArgb = s.noteColorArgb,
+            noteColorUpdatedAt = openDocColorUpdatedAt
         )
     }
 

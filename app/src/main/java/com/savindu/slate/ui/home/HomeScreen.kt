@@ -1,7 +1,6 @@
 package com.savindu.slate.ui.home
 
 import android.graphics.Bitmap
-import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -108,6 +107,7 @@ import com.savindu.slate.model.SlateFolder
 import com.savindu.slate.model.SlateMode
 import com.savindu.slate.model.SlateSummary
 import com.savindu.slate.model.SyncStatus
+import com.savindu.slate.model.arrangeSlatesForGrid
 import com.savindu.slate.model.initialRenameDraftForTitle
 import com.savindu.slate.ui.components.DriveSettingsGlassSection
 import com.savindu.slate.ui.components.GlassCapsule
@@ -416,6 +416,9 @@ fun HomeScreen(
                                     .offset { IntOffset(0, contentOffsetY) }
                             )
                         } else {
+                            val arrangedSlates = remember(displayedSlates, columns) {
+                                arrangeSlatesForGrid(displayedSlates, columns)
+                            }
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(columns),
                                 contentPadding = PaddingValues(
@@ -432,7 +435,7 @@ fun HomeScreen(
                                     .testTag("slates_grid")
                             ) {
                                 items(
-                                    items = displayedSlates,
+                                    items = arrangedSlates,
                                     key = { it.id },
                                     span = { slate ->
                                         GridItemSpan(if (slate.mode == SlateMode.NOTE) maxLineSpan else 1)
@@ -844,18 +847,16 @@ fun HomeScreen(
                                 )
                             }
 
-                            if (targetSlate.mode == SlateMode.NOTE) {
-                                GlassContextActionPill(
-                                    icon = SlateIconType.PALETTE,
-                                    label = stringResource(R.string.change_note_color),
-                                    tint = palette.textPrimary,
-                                    testTag = "context_change_color_button",
-                                    onClick = {
-                                        contextMenuSlate = null
-                                        colorPickerSlate = targetSlate
-                                    }
-                                )
-                            }
+                            GlassContextActionPill(
+                                icon = SlateIconType.PALETTE,
+                                label = stringResource(R.string.change_note_color),
+                                tint = palette.textPrimary,
+                                testTag = "context_change_color_button",
+                                onClick = {
+                                    contextMenuSlate = null
+                                    colorPickerSlate = targetSlate
+                                }
+                            )
 
                             GlassContextActionPill(
                                 icon = SlateIconType.FOLDER_MOVE,
@@ -1504,55 +1505,32 @@ private fun SlateGridGlassCard(
                         onLongPress = { onLongPress() }
                     )
                 }
-                .padding(start = 18.dp, top = 8.dp, end = 6.dp, bottom = 12.dp)
+                .padding(start = 18.dp, top = 14.dp, end = 18.dp, bottom = 12.dp)
         ) {
-            // Top row: full-width body snippet (up to 3 lines, truncating with ellipsis) + 3-dot menu button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top
-            ) {
-                Text(
-                    text = snippet.ifEmpty { stringResource(R.string.note_empty_preview) },
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 16.sp,
-                        lineHeight = 23.sp,
-                        fontWeight = FontWeight.Normal
-                    ),
-                    color = if (snippet.isNotEmpty()) {
-                        palette.textPrimary
-                    } else {
-                        palette.textSecondary.copy(alpha = 0.75f)
-                    },
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(top = 8.dp, end = 4.dp)
-                        .testTag("note_card_preview_${slate.id}")
-                )
-
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onLongPress)
-                        .testTag("note_card_menu_button_${slate.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    SlateVectorIcon(
-                        icon = SlateIconType.MORE_VERT,
-                        contentDescription = stringResource(R.string.note_card_menu_desc),
-                        size = 18.dp,
-                        tint = palette.textPrimary.copy(alpha = 0.72f)
-                    )
-                }
-            }
+            Text(
+                text = snippet.ifEmpty { stringResource(R.string.note_empty_preview) },
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 16.sp,
+                    lineHeight = 23.sp,
+                    fontWeight = FontWeight.Normal
+                ),
+                color = if (snippet.isNotEmpty()) {
+                    palette.textPrimary
+                } else {
+                    palette.textSecondary.copy(alpha = 0.75f)
+                },
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("note_card_preview_${slate.id}")
+            )
 
             // Bottom row: discreet backup status toggle at start + "MMM dd, yyyy" date at bottom-right
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, end = 12.dp),
+                    .padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1602,16 +1580,16 @@ private fun SlateGridGlassCard(
         }
     }
 
-    val relativeTime = remember(slate.updatedAt) {
-        DateUtils.getRelativeTimeSpanString(
-            slate.updatedAt,
-            System.currentTimeMillis(),
-            DateUtils.MINUTE_IN_MILLIS,
-            DateUtils.FORMAT_ABBREV_RELATIVE
-        ).toString()
+    val formattedDate = remember(slate.updatedAt) {
+        SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(Date(slate.updatedAt))
     }
 
     val cardShape = RoundedCornerShape(28.dp)
+    val cardSurfaceTint = if (slate.noteColorArgb != 0L) {
+        Color(slate.noteColorArgb).copy(alpha = if (palette.isDark) 0.36f else 0.50f)
+    } else {
+        null
+    }
 
     Column(
         modifier = Modifier
@@ -1624,7 +1602,8 @@ private fun SlateGridGlassCard(
             // Same unified Modifier.liquidGlass(shape) used everywhere!
             .liquidGlass(
                 shape = cardShape,
-                brightenAlpha = pressBrighten
+                brightenAlpha = pressBrighten,
+                surfaceColorOverride = cardSurfaceTint
             )
             .pointerInput(slate.id) {
                 detectTapGestures(
@@ -1680,30 +1659,9 @@ private fun SlateGridGlassCard(
                     )
                 }
             }
-
-            // Cloud backup status badge / button in the top-right corner of preview
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .clickable { onToggleBackup() }
-                    .padding(6.dp)
-                    .testTag("slate_card_backup_toggle_${slate.id}"),
-                contentAlignment = Alignment.Center
-            ) {
-                SlateVectorIcon(
-                    icon = if (slate.backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
-                    contentDescription = if (slate.backupEnabled) stringResource(R.string.backup_status_on) else stringResource(R.string.backup_status_off),
-                    size = 14.dp,
-                    tint = if (slate.backupEnabled) Color(0xFF10B981) else Color(0xFFF43F5E)
-                )
-            }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Text(
             text = slate.title,
@@ -1714,15 +1672,52 @@ private fun SlateGridGlassCard(
             modifier = Modifier.padding(horizontal = 4.dp)
         )
 
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
-        Text(
-            text = relativeTime,
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.textSecondary,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
+        // Bottom row matching Notes: discreet cloud sync toggle at start + "MMM dd, yyyy" date at end
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                    .clip(CircleShape)
+                    .clickable { onToggleBackup() }
+                    .padding(4.dp)
+                    .testTag("slate_card_backup_toggle_${slate.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                SlateVectorIcon(
+                    icon = if (slate.backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
+                    contentDescription = if (slate.backupEnabled) {
+                        stringResource(R.string.backup_status_on)
+                    } else {
+                        stringResource(R.string.backup_status_off)
+                    },
+                    size = 14.dp,
+                    tint = if (slate.backupEnabled) {
+                        palette.textSecondary.copy(alpha = 0.75f)
+                    } else {
+                        Color(0xFFF43F5E)
+                    }
+                )
+            }
+
+            Text(
+                text = formattedDate,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Normal
+                ),
+                color = palette.textSecondary.copy(alpha = 0.88f),
+                maxLines = 1,
+                modifier = Modifier.testTag("slate_card_date_${slate.id}")
+            )
+        }
     }
 }
 

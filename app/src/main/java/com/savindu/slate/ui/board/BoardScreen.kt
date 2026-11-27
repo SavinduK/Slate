@@ -1628,6 +1628,7 @@ fun BoardScreen(
                             lockHorizontalScroll = uiState.lockHorizontalScroll,
                             lockVerticalScroll = uiState.lockVerticalScroll,
                             backupEnabled = uiState.backupEnabled,
+                            noteColorArgb = uiState.noteColorArgb,
                             onNewNoteClick = {
                                 viewModel.dismissPopoversAndSelections()
                                 viewModel.createAndOpenSlate { newId ->
@@ -1642,7 +1643,8 @@ fun BoardScreen(
                             },
                             onToggleHorizontalLock = viewModel::toggleHorizontalScrollLock,
                             onToggleVerticalLock = viewModel::toggleVerticalScrollLock,
-                            onToggleBackup = viewModel::toggleCurrentSlateBackup
+                            onToggleBackup = viewModel::toggleCurrentSlateBackup,
+                            onSelectColor = viewModel::setCurrentBoardColor
                         )
                     }
 

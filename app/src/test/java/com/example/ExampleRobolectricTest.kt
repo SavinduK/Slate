@@ -1521,10 +1521,19 @@ class ExampleRobolectricTest {
         val reloaded = repo.loadSlate(note.id)
         assertEquals(lime, reloaded!!.noteColorArgb)
 
-        // Fresh repository instance reloads note_docs.bin V2 with color intact
+        // Fresh repository instance reloads note_docs.bin V3 with color intact
         val freshRepo = SlateRepository(app)
         val summary = freshRepo.listSlates().first { it.id == note.id }
         assertEquals(lime, summary.noteColorArgb)
+
+        // Drawing Slate (CANVAS) card color also persists across fresh repository restarts
+        val canvasDoc = repo.createNewSlate("Colored Drawing Slate", mode = com.savindu.slate.model.SlateMode.CANVAS)
+        val peach = 0xFFFFAB91L
+        val coloredCanvas = repo.setNoteCardColor(canvasDoc.id, peach)
+        assertEquals(peach, coloredCanvas!!.noteColorArgb)
+        val freshRepo2 = SlateRepository(app)
+        val canvasSummary = freshRepo2.listSlates().first { it.id == canvasDoc.id }
+        assertEquals(peach, canvasSummary.noteColorArgb)
 
         // CRDT LWW picks newer noteColorUpdatedAt
         val sky = 0xFF81D4FAL
@@ -1535,6 +1544,43 @@ class ExampleRobolectricTest {
         )
         val merged = com.savindu.slate.sync.SlateCrdtMerger.mergeDocuments(reloaded, remote)
         assertEquals(sky, merged.noteColorArgb)
+    }
+
+    @Test
+    fun `arrangeSlatesForGrid eliminates empty spaces next to slates`() {
+        fun item(id: String, mode: com.savindu.slate.model.SlateMode) = com.savindu.slate.model.SlateSummary(
+            id = id,
+            title = id,
+            updatedAt = 0L,
+            strokeCount = 0,
+            mode = mode
+        )
+        // [S1, N1, N2, S2, S3, N3] on 2-column grid -> S1 pairs with S2; N1, N2, N3 full width; leftover S3 at end
+        val twoCol = com.savindu.slate.model.arrangeSlatesForGrid(
+            listOf(
+                item("S1", com.savindu.slate.model.SlateMode.CANVAS),
+                item("N1", com.savindu.slate.model.SlateMode.NOTE),
+                item("N2", com.savindu.slate.model.SlateMode.NOTE),
+                item("S2", com.savindu.slate.model.SlateMode.CANVAS),
+                item("S3", com.savindu.slate.model.SlateMode.CANVAS),
+                item("N3", com.savindu.slate.model.SlateMode.NOTE)
+            ),
+            columns = 2
+        )
+        assertEquals(listOf("S1", "S2", "N1", "N2", "N3", "S3"), twoCol.map { it.id })
+
+        // Tablet 3-column grid: [N1, S1, N2, S2, S3] -> [N1, S1, S2, S3, N2]
+        val threeCol = com.savindu.slate.model.arrangeSlatesForGrid(
+            listOf(
+                item("N1", com.savindu.slate.model.SlateMode.NOTE),
+                item("S1", com.savindu.slate.model.SlateMode.CANVAS),
+                item("N2", com.savindu.slate.model.SlateMode.NOTE),
+                item("S2", com.savindu.slate.model.SlateMode.CANVAS),
+                item("S3", com.savindu.slate.model.SlateMode.CANVAS)
+            ),
+            columns = 3
+        )
+        assertEquals(listOf("N1", "S1", "S2", "S3", "N2"), threeCol.map { it.id })
     }
 
     @Test

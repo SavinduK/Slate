@@ -347,6 +347,46 @@ val NoteCardColorOptions = listOf(
 )
 
 /**
+ * Rearranges Home cards so Drawing Slates ([SlateMode.CANVAS]) always fill complete [columns]-wide
+ * rows whenever enough slates exist rather than leaving empty gaps next to full-width Text Notes.
+ * Any leftover `< columns` slates that cannot form a full row are placed at the end after Notes.
+ */
+fun arrangeSlatesForGrid(slates: List<SlateSummary>, columns: Int): List<SlateSummary> {
+    if (columns <= 1 || slates.size <= 1) return slates
+    val remaining = slates.toMutableList()
+    val arranged = ArrayList<SlateSummary>(slates.size)
+    val trailingSlates = ArrayList<SlateSummary>()
+
+    while (remaining.isNotEmpty()) {
+        val head = remaining.removeAt(0)
+        if (head.mode == SlateMode.NOTE) {
+            arranged.add(head)
+        } else {
+            val neededPeers = columns - 1
+            val peerIndices = ArrayList<Int>(neededPeers)
+            for (i in remaining.indices) {
+                if (remaining[i].mode != SlateMode.NOTE) {
+                    peerIndices.add(i)
+                    if (peerIndices.size == neededPeers) break
+                }
+            }
+            if (peerIndices.size == neededPeers) {
+                arranged.add(head)
+                val peers = peerIndices.map { remaining[it] }
+                for (j in peerIndices.indices.reversed()) {
+                    remaining.removeAt(peerIndices[j])
+                }
+                arranged.addAll(peers)
+            } else {
+                trailingSlates.add(head)
+            }
+        }
+    }
+    arranged.addAll(trailingSlates)
+    return arranged
+}
+
+/**
  * Returns true when [title] is blank or matches the default placeholder name ("Untitled Slate" / "Untitled Note" / "Untitled Slide")
  * so starting a rename automatically clears it for immediate typing.
  */
