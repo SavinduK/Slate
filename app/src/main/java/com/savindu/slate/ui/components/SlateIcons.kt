@@ -84,7 +84,6 @@ enum class SlateIconType {
     CLOUD_OFF,
     CLOUD_DONE,
     RULER_STRAIGHT,
-    FOLDER_EXTERNAL,
     NOTE_TEXT,
     EYE,
     LIST_BULLET,
@@ -189,7 +188,6 @@ fun SlateVectorIcon(
             SlateIconType.CLOUD_OFF -> drawCloudOff(w, h, tint, stroke)
             SlateIconType.CLOUD_DONE -> drawCloudDone(w, h, tint, stroke)
             SlateIconType.RULER_STRAIGHT -> drawRulerStraight(w, h, tint, stroke)
-            SlateIconType.FOLDER_EXTERNAL -> drawFolderExternal(w, h, tint, stroke)
             SlateIconType.NOTE_TEXT -> drawNoteTextDoc(w, h, tint, stroke)
             SlateIconType.EYE -> drawEye(w, h, tint, stroke)
             SlateIconType.LIST_BULLET -> drawListBullet(w, h, tint, stroke)
@@ -673,24 +671,6 @@ private fun DrawScope.drawRulerStraight(w: Float, h: Float, tint: Color, stroke:
             cap = StrokeCap.Round
         )
     }
-}
-
-private fun DrawScope.drawFolderExternal(w: Float, h: Float, tint: Color, stroke: Stroke) {
-    drawFolder(w, h, tint, stroke)
-    // Small arrow pointing outwards to indicate external storage
-    val arrow = Path().apply {
-        moveTo(w * 0.58f, h * 0.40f)
-        lineTo(w * 0.78f, h * 0.40f)
-        lineTo(w * 0.78f, h * 0.60f)
-    }
-    drawPath(arrow, tint, style = stroke)
-    drawLine(
-        color = tint,
-        start = Offset(w * 0.52f, h * 0.66f),
-        end = Offset(w * 0.77f, h * 0.41f),
-        strokeWidth = stroke.width,
-        cap = StrokeCap.Round
-    )
 }
 
 private fun DrawScope.drawSyncArrows(w: Float, h: Float, tint: Color, stroke: Stroke) {

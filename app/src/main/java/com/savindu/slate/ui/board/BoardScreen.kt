@@ -1522,7 +1522,7 @@ fun BoardScreen(
                         }
 
                         AnimatedVisibility(
-                            visible = uiState.activeTool == ToolType.SELECT,
+                            visible = uiState.activeTool == ToolType.SELECT && uiState.showSelectionModeBar,
                             enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
                                 expandVertically(expandFrom = Alignment.Top) +
                                 scaleIn(initialScale = 0.90f),
@@ -1595,7 +1595,7 @@ fun BoardScreen(
                         )
 
                         AnimatedVisibility(
-                            visible = uiState.activeTool == ToolType.SELECT,
+                            visible = uiState.activeTool == ToolType.SELECT && uiState.showSelectionModeBar,
                             enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
                                 expandVertically(expandFrom = Alignment.Top) +
                                 scaleIn(initialScale = 0.90f),
@@ -1730,7 +1730,7 @@ fun BoardScreen(
                     }
                 }
 
-                // Top-Right Popovers (Import Image, Page Templates, Board Settings & Share PNG)
+                // Top-Right Popovers (Import Image, Page Templates, Board Settings & Share)
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -1778,7 +1778,6 @@ fun BoardScreen(
                             lockHorizontalScroll = uiState.lockHorizontalScroll,
                             lockVerticalScroll = uiState.lockVerticalScroll,
                             backupEnabled = uiState.backupEnabled,
-                            noteColorArgb = uiState.noteColorArgb,
                             onNewNoteClick = {
                                 viewModel.dismissPopoversAndSelections()
                                 viewModel.createAndOpenSlate { newId ->
@@ -1793,8 +1792,7 @@ fun BoardScreen(
                             },
                             onToggleHorizontalLock = viewModel::toggleHorizontalScrollLock,
                             onToggleVerticalLock = viewModel::toggleVerticalScrollLock,
-                            onToggleBackup = viewModel::toggleCurrentSlateBackup,
-                            onSelectColor = viewModel::setCurrentBoardColor
+                            onToggleBackup = viewModel::toggleCurrentSlateBackup
                         )
                     }
 
@@ -1836,19 +1834,6 @@ fun BoardScreen(
                                         context = context,
                                         uri = shareUri,
                                         mimeType = "application/pdf",
-                                        title = uiState.title
-                                    )
-                                }
-                            },
-                            onExportImage = {
-                                viewModel.exportBoardForShare(
-                                    solidBackground = true,
-                                    solidBgColorArgb = solidBgArgb
-                                ) { shareUri ->
-                                    launchAndroidShareFileSheet(
-                                        context = context,
-                                        uri = shareUri,
-                                        mimeType = "image/png",
                                         title = uiState.title
                                     )
                                 }

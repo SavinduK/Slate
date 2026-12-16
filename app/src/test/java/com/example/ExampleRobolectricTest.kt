@@ -364,18 +364,25 @@ class ExampleRobolectricTest {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val vm = com.savindu.slate.viewmodel.SlateViewModel(app)
 
-        // Select tool activates cleanly and defaults to FREEFORM
+        // Select tool activates cleanly on 1st touch WITHOUT showing the mode bar, defaulting to FREEFORM
         vm.onToolTapped(ToolType.SELECT)
         assertEquals(ToolType.SELECT, vm.boardState.value.activeTool)
         assertEquals(com.savindu.slate.model.SelectionMode.FREEFORM, vm.boardState.value.selectionMode)
+        org.junit.Assert.assertFalse(vm.boardState.value.showSelectionModeBar)
+
+        // Second touch of Select tool opens the Freeform / Rectangle selection bar
+        vm.onToolTapped(ToolType.SELECT)
+        assertTrue(vm.boardState.value.showSelectionModeBar)
 
         // Tapping mode toggle switches to RECTANGLE and back to FREEFORM
         vm.setSelectionMode(com.savindu.slate.model.SelectionMode.RECTANGLE)
         assertEquals(com.savindu.slate.model.SelectionMode.RECTANGLE, vm.boardState.value.selectionMode)
-
-        // Tapping active Select button also toggles mode cleanly
-        vm.onToolTapped(ToolType.SELECT)
+        vm.setSelectionMode(com.savindu.slate.model.SelectionMode.FREEFORM)
         assertEquals(com.savindu.slate.model.SelectionMode.FREEFORM, vm.boardState.value.selectionMode)
+
+        // Third touch of Select tool hides the mode bar
+        vm.onToolTapped(ToolType.SELECT)
+        org.junit.Assert.assertFalse(vm.boardState.value.showSelectionModeBar)
 
         // Verify Rectangle mode selects with just 2 corner points (start -> end) vs Freeform mode
         val leftNote = TextBoxItem("n_left", "Alpha", 40f, 50f, 22f, 1f, 0xFF181C24L)
@@ -1339,16 +1346,9 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `a4 pdf export partitions canvas into discrete pages and mirrors to external folder`() = runTest {
+    fun `a4 pdf export partitions canvas into discrete pages`() = runTest {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val repo = SlateRepository(app)
-
-        // Enable external folder storage
-        repo.savePreferences(
-            repo.loadPreferences().copy(saveToExternalFolder = true)
-        )
-        val extPath = repo.getExternalFolderPath()
-        assertTrue("External folder path should not be blank", extPath.isNotBlank())
 
         val doc = repo.createNewSlate("Multi-Page Report")
         val strokePage1 = StrokeItem(
@@ -1368,9 +1368,6 @@ class ExampleRobolectricTest {
             points = listOf(StrokePoint(100f, 1400f), StrokePoint(200f, 1500f))
         )
         repo.saveSlate(doc.copy(strokes = listOf(strokePage1, strokePage2)), isDarkCanvas = false)
-
-        val extSlateFile = java.io.File(extPath, "${doc.id}.slate")
-        assertTrue("Slate should mirror to external folder", extSlateFile.exists())
 
         // Export PDF
         val pdfFile = java.io.File(app.cacheDir, "test_export.pdf")

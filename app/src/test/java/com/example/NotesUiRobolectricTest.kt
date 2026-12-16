@@ -40,7 +40,16 @@ class NotesUiRobolectricTest {
             composeRule.onAllNodesWithTag("home_new_slate_button").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // 0. Create first Drawing Slate (Canvas 1) and test Board Settings card color picker
+        // Verify Home Settings has no external folder option
+        composeRule.onNodeWithTag("home_settings_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("theme_toggle_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithTag("settings_external_folder_toggle", useUnmergedTree = true).assertCountEquals(0)
+        // Close Home Settings via scrim/button
+        composeRule.onNodeWithTag("home_settings_button").performClick()
+
+        // 0. Create first Drawing Slate (Canvas 1) and verify Select tool 2nd-touch bar, Board Settings & Share export options
         composeRule.onNodeWithTag("home_new_slate_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("home_new_slate_option_button").fetchSemanticsNodes().isNotEmpty()
@@ -49,11 +58,30 @@ class NotesUiRobolectricTest {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("board_settings_button").fetchSemanticsNodes().isNotEmpty()
         }
+
+        // First touch of Select tool does NOT show Freeform/Rectangle bar; second touch DOES
+        composeRule.onNodeWithTag("tool_select_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("selection_mode_toggle_bar", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("tool_select_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("selection_mode_toggle_bar").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Board Settings has NO color swatches; Share popover has NO PNG option
         composeRule.onNodeWithTag("board_settings_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithTag("board_popover_color_${0xFF81D4FAL}").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("board_settings_share_button").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("board_popover_color_${0xFF81D4FAL}").performClick()
+        composeRule.onAllNodes(hasTestTagPrefix("board_popover_color_"), useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("board_settings_share_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("share_original_slate_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithTag("share_image_png_button", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("share_pdf_a4_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("share_drive_link_button").assertIsDisplayed()
+
         composeRule.onNodeWithTag("board_back_button").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("home_new_slate_button").fetchSemanticsNodes().isNotEmpty()
@@ -70,18 +98,40 @@ class NotesUiRobolectricTest {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithTag("note_body_input").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onAllNodesWithTag("note_title_input").assertCountEquals(0)
-        composeRule.onAllNodesWithTag("note_title_display").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("note_title_input", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodesWithTag("note_title_display", useUnmergedTree = true).assertCountEquals(0)
 
         composeRule.onNodeWithTag("note_body_input").performTextReplacement("# Groceries\n- [ ] Milk\n- Bread")
 
-        // Switch to View mode — still NO title display
+        // Switch to View mode — preview text wrapped in SelectionContainer, still NO title display
         composeRule.onNodeWithTag("note_view_mode_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("note_fab_edit").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("note_fab_edit").assertIsDisplayed()
-        composeRule.onAllNodesWithTag("note_title_display").assertCountEquals(0)
+        composeRule.onNodeWithTag("note_preview_selection_container", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithTag("note_title_display", useUnmergedTree = true).assertCountEquals(0)
+
+        // Note Settings has NO color picker, NO dark mode toggle, and opens a SEPARATE Share card
+        composeRule.onNodeWithTag("note_settings_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("note_settings_share_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodes(hasTestTagPrefix("note_popover_color_"), useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodesWithTag("note_theme_toggle_button", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodesWithTag("note_share_text_button", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("note_settings_share_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("note_share_text_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("note_share_text_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_copy_text_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_share_slate_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_share_pdf_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("note_share_link_button").assertIsDisplayed()
+        // Dismiss Note Share popover
+        composeRule.onNodeWithTag("note_settings_button").performClick()
+        composeRule.waitForIdle()
 
         // Toggle checklist item directly in View mode
         composeRule.onNodeWithTag("note_checklist_row_1").performClick()

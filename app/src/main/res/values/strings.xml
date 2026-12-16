@@ -152,7 +152,6 @@
     <string name="share_option_pdf_a4_sub">Multi-page A4 document</string>
     <string name="share_option_original">Original file (.slate)</string>
     <string name="share_option_original_sub">Editable Slate format</string>
-    <string name="share_section_png">Image Export</string>
     <string name="share_link_creating">Preparing editable Drive link…</string>
     <string name="share_link_sign_in_needed">Sign in to Google Drive to share an editable link</string>
     <string name="share_link_body_template">Edit \"%1$s\" in Google Drive with Slate:\n%2$s</string>
@@ -163,8 +162,6 @@
     <string name="invalid_drive_link">Paste a valid Google Drive file link</string>
     <string name="opening_shared_slate">Opening shared file from Drive…</string>
     <string name="imported_slate_notice">Opened \"%1$s\"</string>
-    <string name="share_option_image">Share as image (PNG)</string>
-    <string name="share_option_image_sub">High-resolution image with background</string>
     <string name="move_favourites_bar">Drag to move favourites bar</string>
     <string name="spen_button_title">S Pen button</string>
     <string name="spen_hold_to_erase_sub">Hold button to erase</string>
@@ -185,7 +182,7 @@
     <string name="pen_type_marker">Marker</string>
     <string name="pen_type_marker_desc">Thick, bold, opaque line with a flat-tip feel. Use it for headings, underlining, and emphasis.</string>
 
-    <!-- Auto-Straighten Lines, Per-Slate Backup & External Folder -->
+    <!-- Auto-Straighten Lines & Per-Slate Backup -->
     <string name="auto_straighten_lines">Auto straighten lines</string>
     <string name="auto_straighten_lines_desc">Automatically straightens pen strokes into crisp geometric lines</string>
     <string name="slate_backup_title">Cloud backup</string>
@@ -195,11 +192,6 @@
     <string name="turn_off_backup">Turn off backup</string>
     <string name="backup_status_on">Backup on</string>
     <string name="backup_status_off">Backup off</string>
-    <string name="external_folder_title">Save to external folder</string>
-    <string name="external_folder_sub">Mirror slates to external storage (%1$s)</string>
-    <string name="external_folder_active">External storage active</string>
-    <string name="external_folder_disabled">External storage disabled</string>
-    <string name="external_folder_synced">Mirrored slates to external folder</string>
 
     <!-- Text Notes Mode (Small-Screen Non-Stylus Mode) -->
     <string name="new_slate_option">Drawing Slate</string>

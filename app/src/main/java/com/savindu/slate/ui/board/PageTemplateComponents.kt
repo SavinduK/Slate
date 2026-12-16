@@ -42,7 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.savindu.slate.model.NoteCardColorOptions
 import com.savindu.slate.model.PageTemplate
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
@@ -549,14 +548,12 @@ fun BoardSettingsGlassPopover(
     lockHorizontalScroll: Boolean,
     lockVerticalScroll: Boolean,
     backupEnabled: Boolean = true,
-    noteColorArgb: Long = 0L,
     onNewNoteClick: () -> Unit,
     onShareClick: () -> Unit,
     onOpenTemplatesClick: () -> Unit,
     onToggleHorizontalLock: () -> Unit,
     onToggleVerticalLock: () -> Unit,
-    onToggleBackup: (() -> Unit)? = null,
-    onSelectColor: ((Long) -> Unit)? = null
+    onToggleBackup: (() -> Unit)? = null
 ) {
     val palette = LocalSlatePalette.current
 
@@ -634,59 +631,7 @@ fun BoardSettingsGlassPopover(
             onToggle = onToggleVerticalLock
         )
 
-        // 6. Card color swatch picker
-        if (onSelectColor != null) {
-            Text(
-                text = stringResource(R.string.note_color_title),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = palette.textSecondary
-            )
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                NoteCardColorOptions.chunked(4).forEach { rowColors ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        rowColors.forEach { colorArgb ->
-                            val isSelected = noteColorArgb == colorArgb
-                            val swatchColor = if (colorArgb == 0L) {
-                                palette.glassTint.copy(alpha = 0.35f)
-                            } else {
-                                Color(colorArgb).copy(alpha = 0.85f)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .testTag("board_popover_color_$colorArgb")
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
-                                        color = if (isSelected) palette.textPrimary else Color.White.copy(alpha = 0.58f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable { onSelectColor(colorArgb) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    SlateVectorIcon(
-                                        icon = SlateIconType.CHECK,
-                                        contentDescription = null,
-                                        size = 16.dp,
-                                        tint = if (colorArgb == 0L) palette.textPrimary else Color(0xFF1A1F2C)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 7. Per-slate Google Drive Backup Toggle
+        // 6. Per-slate Google Drive Backup Toggle
         if (onToggleBackup != null) {
             ScrollLockToggleRow(
                 icon = if (backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,

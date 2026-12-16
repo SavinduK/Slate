@@ -48,7 +48,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.savindu.slate.model.NoteCardColorOptions
 import com.savindu.slate.ui.components.SlateIconType
 import com.savindu.slate.ui.components.SlateVectorIcon
 import com.savindu.slate.ui.components.liquidGlass
@@ -56,27 +55,23 @@ import com.savindu.slate.ui.theme.LocalSlatePalette
 import com.savindu.slate.viewmodel.NoteUiState
 import com.savindu.slate.viewmodel.SlateViewModel
 
+enum class NotePopoverState {
+    NONE,
+    SETTINGS,
+    SHARE
+}
+
 @Composable
 fun NoteSettingsGlassPopover(
     visible: Boolean,
     uiState: NoteUiState,
     viewModel: SlateViewModel,
-    isDark: Boolean,
-    context: Context,
-    activity: Activity?,
-    onLaunchDriveConsent: (PendingIntent) -> Unit,
-    onLaunchDriveActivityConsent: (Intent) -> Unit,
+    onOpenShare: () -> Unit,
     onDismiss: () -> Unit,
     onDeleted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSlatePalette.current
-    val preparingLinkNotice = stringResource(R.string.share_link_creating)
-    val signInNeededNotice = stringResource(R.string.share_link_sign_in_needed)
-    val shareLinkBodyTemplate = stringResource(R.string.share_note_link_body_template)
-    val noteLabel = stringResource(R.string.note_badge_label)
-    val copiedNotice = stringResource(R.string.note_copied_text)
-    val solidBgArgb = palette.canvasBackground.toArgb()
 
     AnimatedVisibility(
         visible = visible,
@@ -115,7 +110,123 @@ fun NoteSettingsGlassPopover(
 
             NoteActionRow(
                 icon = SlateIconType.SHARE,
-                label = stringResource(R.string.note_share_text),
+                label = stringResource(R.string.action_share),
+                trailingIcon = SlateIconType.CHEVRON_RIGHT,
+                testTag = "note_settings_share_button",
+                onClick = onOpenShare
+            )
+
+            NoteActionRow(
+                icon = if (uiState.backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
+                label = stringResource(R.string.slate_backup_title),
+                subtitle = stringResource(
+                    if (uiState.backupEnabled) R.string.slate_backup_enabled else R.string.slate_backup_disabled
+                ),
+                active = uiState.backupEnabled,
+                testTag = "note_backup_toggle_button",
+                onClick = {
+                    viewModel.toggleCurrentNoteBackup()
+                }
+            )
+
+            NoteActionRow(
+                icon = SlateIconType.TRASH,
+                label = stringResource(R.string.delete_slate),
+                tint = Color(0xFFE11D48),
+                testTag = "note_delete_button",
+                onClick = {
+                    onDismiss()
+                    viewModel.deleteCurrentNote(onDeleted)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun NoteShareGlassPopover(
+    visible: Boolean,
+    uiState: NoteUiState,
+    viewModel: SlateViewModel,
+    context: Context,
+    activity: Activity?,
+    onLaunchDriveConsent: (PendingIntent) -> Unit,
+    onLaunchDriveActivityConsent: (Intent) -> Unit,
+    onBackToSettings: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalSlatePalette.current
+    val preparingLinkNotice = stringResource(R.string.share_link_creating)
+    val signInNeededNotice = stringResource(R.string.share_link_sign_in_needed)
+    val shareLinkBodyTemplate = stringResource(R.string.share_note_link_body_template)
+    val noteLabel = stringResource(R.string.note_badge_label)
+    val copiedNotice = stringResource(R.string.note_copied_text)
+    val solidBgArgb = palette.canvasBackground.toArgb()
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+            scaleIn(
+                initialScale = 0.88f,
+                transformOrigin = TransformOrigin(0.92f, 0f),
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow)
+            ),
+        exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+            scaleOut(
+                targetScale = 0.90f,
+                transformOrigin = TransformOrigin(0.92f, 0f)
+            ),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 264.dp, max = 324.dp)
+                .liquidGlass(shape = RoundedCornerShape(28.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+                .testTag("note_share_popover"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .testTag("note_share_back_button")
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.16f))
+                        .border(1.dp, Color.White.copy(alpha = 0.38f), CircleShape)
+                        .clickable(onClick = onBackToSettings),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SlateVectorIcon(
+                        icon = SlateIconType.BACK,
+                        contentDescription = stringResource(R.string.action_back),
+                        size = 18.dp,
+                        tint = palette.textPrimary
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.share_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            NoteShareOptionCard(
+                icon = SlateIconType.SHARE,
+                title = stringResource(R.string.note_share_text),
                 subtitle = stringResource(R.string.note_share_text_sub),
                 testTag = "note_share_text_button",
                 onClick = {
@@ -128,9 +239,10 @@ fun NoteSettingsGlassPopover(
                 }
             )
 
-            NoteActionRow(
+            NoteShareOptionCard(
                 icon = SlateIconType.COPY,
-                label = stringResource(R.string.note_copy_text),
+                title = stringResource(R.string.note_copy_text),
+                subtitle = null,
                 testTag = "note_copy_text_button",
                 onClick = {
                     val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -140,27 +252,9 @@ fun NoteSettingsGlassPopover(
                 }
             )
 
-            NoteActionRow(
-                icon = SlateIconType.PDF_DOC,
-                label = stringResource(R.string.share_option_pdf_a4),
-                subtitle = stringResource(R.string.share_option_pdf_a4_sub),
-                testTag = "note_share_pdf_button",
-                onClick = {
-                    onDismiss()
-                    viewModel.exportNotePdfA4(solidBgArgb) { uri ->
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/pdf"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(intent, null))
-                    }
-                }
-            )
-
-            NoteActionRow(
+            NoteShareOptionCard(
                 icon = SlateIconType.FILE_SLATE,
-                label = stringResource(R.string.share_option_original),
+                title = stringResource(R.string.share_option_original),
                 subtitle = stringResource(R.string.share_option_original_sub),
                 testTag = "note_share_slate_button",
                 onClick = {
@@ -176,9 +270,27 @@ fun NoteSettingsGlassPopover(
                 }
             )
 
-            NoteActionRow(
+            NoteShareOptionCard(
+                icon = SlateIconType.PDF_DOC,
+                title = stringResource(R.string.share_option_pdf_a4),
+                subtitle = stringResource(R.string.share_option_pdf_a4_sub),
+                testTag = "note_share_pdf_button",
+                onClick = {
+                    onDismiss()
+                    viewModel.exportNotePdfA4(solidBgArgb) { uri ->
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(intent, null))
+                    }
+                }
+            )
+
+            NoteShareOptionCard(
                 icon = SlateIconType.LINK,
-                label = stringResource(R.string.share_option_drive_link),
+                title = stringResource(R.string.share_option_drive_link),
                 subtitle = stringResource(R.string.share_option_drive_link_sub),
                 testTag = "note_share_link_button",
                 onClick = {
@@ -200,97 +312,57 @@ fun NoteSettingsGlassPopover(
                     }
                 }
             )
+        }
+    }
+}
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(Color.White.copy(alpha = if (palette.isDark) 0.16f else 0.36f))
-            )
+@Composable
+private fun NoteShareOptionCard(
+    icon: SlateIconType,
+    title: String,
+    subtitle: String?,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    val shape = RoundedCornerShape(20.dp)
 
+    Row(
+        modifier = Modifier
+            .testTag(testTag)
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (palette.isDark) 0.09f else 0.18f))
+            .border(1.dp, Color.White.copy(alpha = 0.40f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SlateVectorIcon(
+            icon = icon,
+            contentDescription = null,
+            size = 21.dp,
+            tint = palette.textPrimary
+        )
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = stringResource(R.string.change_note_color),
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.textSecondary
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                NoteCardColorOptions.chunked(4).forEach { rowColors ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        rowColors.forEach { colorArgb ->
-                            val isSelected = uiState.noteColorArgb == colorArgb
-                            val swatchColor = if (colorArgb == 0L) {
-                                palette.glassTint.copy(alpha = 0.35f)
-                            } else {
-                                Color(colorArgb).copy(alpha = 0.85f)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .testTag("note_popover_color_$colorArgb")
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
-                                        color = if (isSelected) palette.textPrimary else Color.White.copy(alpha = 0.58f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable { viewModel.setCurrentNoteColor(colorArgb) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    SlateVectorIcon(
-                                        icon = SlateIconType.CHECK,
-                                        contentDescription = null,
-                                        size = 16.dp,
-                                        tint = if (colorArgb == 0L) palette.textPrimary else Color(0xFF1A1F2C)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-
-            NoteActionRow(
-                icon = if (uiState.backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
-                label = stringResource(R.string.slate_backup_title),
-                subtitle = stringResource(
-                    if (uiState.backupEnabled) R.string.slate_backup_enabled else R.string.slate_backup_disabled
-                ),
-                active = uiState.backupEnabled,
-                testTag = "note_backup_toggle_button",
-                onClick = {
-                    viewModel.toggleCurrentNoteBackup()
-                }
-            )
-
-            NoteActionRow(
-                icon = if (isDark) SlateIconType.SUN else SlateIconType.MOON,
-                label = stringResource(
-                    if (isDark) R.string.switch_to_light_mode else R.string.switch_to_dark_mode
-                ),
-                testTag = "note_theme_toggle_button",
-                onClick = {
-                    viewModel.toggleDarkMode()
-                }
-            )
-
-            NoteActionRow(
-                icon = SlateIconType.TRASH,
-                label = stringResource(R.string.delete_slate),
-                tint = Color(0xFFE11D48),
-                testTag = "note_delete_button",
-                onClick = {
-                    onDismiss()
-                    viewModel.deleteCurrentNote(onDeleted)
-                }
-            )
         }
     }
 }
@@ -300,6 +372,7 @@ private fun NoteActionRow(
     icon: SlateIconType,
     label: String,
     subtitle: String? = null,
+    trailingIcon: SlateIconType? = null,
     tint: Color? = null,
     active: Boolean = false,
     testTag: String,
@@ -351,6 +424,14 @@ private fun NoteActionRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+        if (trailingIcon != null) {
+            SlateVectorIcon(
+                icon = trailingIcon,
+                contentDescription = null,
+                size = 16.dp,
+                tint = palette.textSecondary
+            )
         }
     }
 }

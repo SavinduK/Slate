@@ -64,11 +64,6 @@ class SlateRepository(private val context: Context) {
     private val noteDocsFile = File(context.filesDir, "note_docs.bin")
     private val notePreviews = java.util.Collections.synchronizedMap(HashMap<String, String>())
     private val noteCardColors = java.util.Collections.synchronizedMap(HashMap<String, Long>())
-    private val externalDir: File? = try {
-        context.getExternalFilesDir("Slates")?.apply { mkdirs() }
-    } catch (_: Exception) {
-        null
-    }
 
     private val ioMutex = Mutex()
     private val bitmapCache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
@@ -627,7 +622,6 @@ class SlateRepository(private val context: Context) {
         val favouritesVerticalBias: Float = 0.5f,
         val sPenHoldToErase: Boolean = true,
         val activePenType: PenType = PenType.PEN,
-        val saveToExternalFolder: Boolean = false,
         val autoStraightenLines: Boolean = false
     )
 
@@ -784,10 +778,11 @@ class SlateRepository(private val context: Context) {
                 } catch (_: Exception) {
                 }
 
-                val saveToExternal = try {
-                    if (inp.available() > 0) inp.readBoolean() else false
-                } catch (_: Exception) {
-                    false
+                if (inp.available() >= 2) {
+                    try {
+                        inp.readBoolean()
+                    } catch (_: Exception) {
+                    }
                 }
                 val autoStraighten = try {
                     if (inp.available() > 0) inp.readBoolean() else false
@@ -813,7 +808,6 @@ class SlateRepository(private val context: Context) {
                     favouritesVerticalBias = favouritesVerticalBias,
                     sPenHoldToErase = sPenHoldToErase,
                     activePenType = activePenType,
-                    saveToExternalFolder = saveToExternal,
                     autoStraightenLines = autoStraighten
                 )
             }
@@ -855,7 +849,6 @@ class SlateRepository(private val context: Context) {
                     for (f in prefs.favourites) {
                         out.writeUTF(f.penType.name)
                     }
-                    out.writeBoolean(prefs.saveToExternalFolder)
                     out.writeBoolean(prefs.autoStraightenLines)
                 }
                 tmp.renameTo(prefsFile)
@@ -1195,17 +1188,6 @@ class SlateRepository(private val context: Context) {
                 noteCardColors.remove(slateId)
             }
             saveNotePreviewsUnlocked()
-            try {
-                val prefs = loadPreferencesUnlocked()
-                if (prefs.saveToExternalFolder && externalDir != null) {
-                    val canonicalTarget = File(slatesDir, slateDriveFileName(updated.id))
-                    if (canonicalTarget.exists()) {
-                        canonicalTarget.copyTo(File(externalDir, canonicalTarget.name), overwrite = true)
-                        canonicalTarget.copyTo(File(externalDir, "${updated.id}.slate"), overwrite = true)
-                    }
-                }
-            } catch (_: Exception) {
-            }
             updated
         }
     }
@@ -1244,30 +1226,6 @@ class SlateRepository(private val context: Context) {
     }
 
     fun isSlateBackupEnabled(slateId: String): Boolean = !disabledBackupIds.contains(slateId)
-
-    fun getExternalFolderPath(): String =
-        externalDir?.absolutePath ?: "Android/data/com.savindu.slate/files/Slates"
-
-    suspend fun syncAllSlatesToExternalFolder() = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
-            val ext = externalDir ?: return@withLock
-            ext.mkdirs()
-            val files = slatesDir.listFiles { f -> f.isFile && f.name.endsWith(".slate") } ?: return@withLock
-            for (f in files) {
-                try {
-                    f.copyTo(File(ext, f.name), overwrite = true)
-                } catch (_: Exception) {
-                }
-                val thumb = File(thumbsDir, f.name.replace(".slate", ".png"))
-                if (thumb.exists()) {
-                    try {
-                        thumb.copyTo(File(ext, thumb.name), overwrite = true)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        }
-    }
 
     fun getFoldersIndexState(): Pair<List<SlateFolder>, Map<String, String>> {
         val s = readFoldersIndexUnlocked()
@@ -1554,20 +1512,6 @@ class SlateRepository(private val context: Context) {
             }
             saveNotePreviewsUnlocked()
 
-            try {
-                val prefs = loadPreferencesUnlocked()
-                if (prefs.saveToExternalFolder && externalDir != null) {
-                    canonicalTarget.copyTo(File(externalDir, canonicalTarget.name), overwrite = true)
-                    canonicalTarget.copyTo(File(externalDir, "${docToWrite.id}.slate"), overwrite = true)
-                    val thumbFile = File(thumbsDir, thumbDriveFileName(docToWrite.id))
-                    if (thumbFile.exists()) {
-                        thumbFile.copyTo(File(externalDir, thumbFile.name), overwrite = true)
-                        thumbFile.copyTo(File(externalDir, "${docToWrite.id}.png"), overwrite = true)
-                    }
-                }
-            } catch (_: Exception) {
-            }
-
             docToWrite
         }
     }
@@ -1725,14 +1669,6 @@ class SlateRepository(private val context: Context) {
                 saveNotePreviewsUnlocked()
             }
 
-            try {
-                externalDir?.let { ext ->
-                    File(ext, slateDriveFileName(id)).delete()
-                    File(ext, thumbDriveFileName(id)).delete()
-                }
-            } catch (_: Exception) {
-            }
-
             val foldersState = readFoldersIndexUnlocked()
             if (foldersState.slateFolderMap.remove(id) != null) {
                 writeFoldersIndexUnlocked(foldersState)
@@ -1861,53 +1797,6 @@ class SlateRepository(private val context: Context) {
                 bitmapCache[fileName] = bmp
             }
             bmp
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    /**
-     * Exports the SlateDocument as a cropped PNG (solid or transparent background) and returns a Shareable FileProvider Uri.
-     */
-    suspend fun exportBoardToShareUri(
-        document: SlateDocument,
-        solidBackground: Boolean,
-        isDarkCanvas: Boolean,
-        solidBackgroundArgb: Int
-    ): Uri? = withContext(Dispatchers.IO) {
-        try {
-            val typeface: Typeface? = try {
-                ResourcesCompat.getFont(context, R.font.outfit)
-            } catch (_: Exception) {
-                null
-            }
-            val bitmap = StrokeRenderer.renderDocumentToBitmap(
-                document = document,
-                imageLookup = { getImageBitmapSync(it) },
-                maxDimensionPx = 2400,
-                paddingWorld = 64f,
-                solidBackgroundColorArgb = if (solidBackground) solidBackgroundArgb else null,
-                isDarkCanvas = isDarkCanvas,
-                customTypeface = typeface
-            )
-            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            exportDir.listFiles()?.forEach { it.delete() }
-
-            val safeName = document.title
-                .replace(Regex("[^a-zA-Z0-9_\\- ]"), "")
-                .trim()
-                .replace(' ', '_')
-                .ifEmpty { "slate_export" }
-
-            val outFile = File(exportDir, "${safeName}.png")
-            FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
-            }
-            FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                outFile
-            )
         } catch (_: Exception) {
             null
         }

@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -107,7 +108,7 @@ fun NoteScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val backdropState = rememberLiquidGlassBackdrop()
 
-    var showSettingsPopover by remember { mutableStateOf(false) }
+    var activePopover by remember { mutableStateOf(NotePopoverState.NONE) }
     val bodyFocusRequester = remember { FocusRequester() }
     var bodyFieldValue by remember(slateId) {
         mutableStateOf(TextFieldValue(uiState.content, TextRange(uiState.content.length)))
@@ -150,7 +151,8 @@ fun NoteScreen(
 
     BackHandler {
         when {
-            showSettingsPopover -> showSettingsPopover = false
+            activePopover == NotePopoverState.SHARE -> activePopover = NotePopoverState.SETTINGS
+            activePopover == NotePopoverState.SETTINGS -> activePopover = NotePopoverState.NONE
             uiState.isEditMode && uiState.content.isNotBlank() -> {
                 focusManager.clearFocus()
                 keyboardController?.hide()
@@ -377,12 +379,18 @@ fun NoteScreen(
                                         }
                                     }
                                 } else {
-                                    NoteFormattedViewBody(
-                                        content = uiState.content,
-                                        onToggleChecklistLine = { lineIndex ->
-                                            viewModel.toggleChecklistLine(lineIndex)
-                                        }
-                                    )
+                                    SelectionContainer(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("note_preview_selection_container")
+                                    ) {
+                                        NoteFormattedViewBody(
+                                            content = uiState.content,
+                                            onToggleChecklistLine = { lineIndex ->
+                                                viewModel.toggleChecklistLine(lineIndex)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -451,10 +459,16 @@ fun NoteScreen(
                 GlassCircleButton(
                     icon = SlateIconType.SETTINGS,
                     contentDescription = stringResource(R.string.action_settings),
-                    onClick = { showSettingsPopover = !showSettingsPopover },
+                    onClick = {
+                        activePopover = if (activePopover == NotePopoverState.NONE) {
+                            NotePopoverState.SETTINGS
+                        } else {
+                            NotePopoverState.NONE
+                        }
+                    },
                     size = 48.dp,
                     iconSize = 22.dp,
-                    active = showSettingsPopover,
+                    active = activePopover != NotePopoverState.NONE,
                     testTagName = "note_settings_button"
                 )
             }
@@ -623,15 +637,15 @@ fun NoteScreen(
                 }
             }
 
-            // 5. Scrim + Note Settings Popover
-            if (showSettingsPopover) {
+            // 5. Scrim + Note Settings & Share Popovers
+            if (activePopover != NotePopoverState.NONE) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = { showSettingsPopover = false }
+                            onClick = { activePopover = NotePopoverState.NONE }
                         )
                 )
             }
@@ -643,16 +657,24 @@ fun NoteScreen(
                     .padding(top = 72.dp, end = 16.dp, start = 16.dp)
             ) {
                 NoteSettingsGlassPopover(
-                    visible = showSettingsPopover,
+                    visible = activePopover == NotePopoverState.SETTINGS,
                     uiState = uiState,
                     viewModel = viewModel,
-                    isDark = isDark,
+                    onOpenShare = { activePopover = NotePopoverState.SHARE },
+                    onDismiss = { activePopover = NotePopoverState.NONE },
+                    onDeleted = onNavigateBack
+                )
+
+                NoteShareGlassPopover(
+                    visible = activePopover == NotePopoverState.SHARE,
+                    uiState = uiState,
+                    viewModel = viewModel,
                     context = context,
                     activity = context.findHostActivityNote(),
                     onLaunchDriveConsent = onLaunchDriveConsent,
                     onLaunchDriveActivityConsent = onLaunchDriveActivityConsent,
-                    onDismiss = { showSettingsPopover = false },
-                    onDeleted = onNavigateBack
+                    onBackToSettings = { activePopover = NotePopoverState.SETTINGS },
+                    onDismiss = { activePopover = NotePopoverState.NONE }
                 )
             }
         }

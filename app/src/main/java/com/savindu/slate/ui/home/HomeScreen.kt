@@ -155,7 +155,6 @@ fun HomeScreen(
     onSignOutDrive: () -> Unit,
     onToggleSlateBackup: (String) -> Unit = {},
     onChangeSlateColor: (String, Long) -> Unit = { _, _ -> },
-    onToggleSaveToExternalFolder: () -> Unit = {},
     onOpenSharedDriveLink: (String) -> Unit = {}
 ) {
     val palette = LocalSlatePalette.current
@@ -775,14 +774,6 @@ fun HomeScreen(
                             )
                         }
 
-                        ExternalFolderSettingsPill(
-                            active = uiState.saveToExternalFolder,
-                            path = uiState.externalFolderPath,
-                            onClick = {
-                                onToggleSaveToExternalFolder()
-                            }
-                        )
-
                         GlassContextActionPill(
                             icon = if (uiState.darkMode) SlateIconType.SUN else SlateIconType.MOON,
                             label = if (uiState.darkMode) {
@@ -1320,87 +1311,6 @@ private fun SPenHoldEraseSettingsPill(
         }
     }
 }
-
-@Composable
-private fun ExternalFolderSettingsPill(
-    active: Boolean,
-    path: String,
-    onClick: () -> Unit
-) {
-    val palette = LocalSlatePalette.current
-    val pillShape = RoundedCornerShape(22.dp)
-
-    Row(
-        modifier = Modifier
-            .testTag("settings_external_folder_toggle")
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp)
-            .clip(pillShape)
-            .background(
-                if (active) {
-                    palette.glassBubbleActive
-                } else {
-                    Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.16f)
-                }
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.45f), pillShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        SlateVectorIcon(
-            icon = SlateIconType.FOLDER_EXTERNAL,
-            contentDescription = null,
-            size = 22.dp,
-            tint = palette.textPrimary
-        )
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.external_folder_title),
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = palette.textPrimary
-            )
-            Text(
-                text = stringResource(
-                    if (active) R.string.external_folder_active else R.string.external_folder_sub
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(
-                    if (active) {
-                        palette.accentGlow.copy(alpha = if (palette.isDark) 0.34f else 0.24f)
-                    } else {
-                        Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.22f)
-                    }
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.42f), CircleShape)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = stringResource(
-                    if (active) R.string.external_folder_synced else R.string.external_folder_disabled
-                ),
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = palette.textPrimary
-            )
-        }
-    }
-}
-
 
 @Composable
 private fun GlassContextActionPill(

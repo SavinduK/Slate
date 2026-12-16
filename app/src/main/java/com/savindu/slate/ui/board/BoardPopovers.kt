@@ -980,14 +980,12 @@ fun ImportImageGlassPopover(
  * 1. Original file format (`.slate` with embedded image assets)
  * 2. PDF document (ISO A4 pages)
  * 3. Share link (collaborators with the link can edit the same file in Google Drive)
- * 4. Share as Image (PNG with solid background)
  */
 @Composable
 fun ShareExportGlassPopover(
     onShareDriveLink: () -> Unit,
     onExportOriginalSlate: () -> Unit,
-    onExportPdfA4: () -> Unit,
-    onExportImage: () -> Unit
+    onExportPdfA4: () -> Unit
 ) {
     val palette = LocalSlatePalette.current
 
@@ -1026,15 +1024,6 @@ fun ShareExportGlassPopover(
             subtitle = stringResource(R.string.share_option_drive_link_sub),
             testTag = "share_drive_link_button",
             onClick = onShareDriveLink
-        )
-
-        // 4. Share as Image (PNG with solid background only)
-        ShareFormatOptionCard(
-            icon = SlateIconType.IMAGE,
-            title = stringResource(R.string.share_option_image),
-            subtitle = stringResource(R.string.share_option_image_sub),
-            testTag = "share_image_png_button",
-            onClick = onExportImage
         )
     }
 }

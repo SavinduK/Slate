@@ -79,8 +79,6 @@ data class HomeUiState(
     val isSamsungDevice: Boolean = SlateViewModel.checkIsSamsungDevice(),
     val sPenHoldToErase: Boolean = true,
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
-    val saveToExternalFolder: Boolean = false,
-    val externalFolderPath: String = "",
     val toastMessage: String? = null
 ) {
     val visibleFolders: List<SlateFolder>
@@ -210,6 +208,7 @@ data class BoardUiState(
 
     // Selection & live state
     val selectionMode: SelectionMode = SelectionMode.FREEFORM,
+    val showSelectionModeBar: Boolean = false,
     val selectedTextId: String? = null,
     val editingTextId: String? = null,
     val selectedImageId: String? = null,
@@ -372,9 +371,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         darkMode = isDark,
                         handDrawEnabled = prefs.handDrawEnabled,
                         isSamsungDevice = isSamsung,
-                        sPenHoldToErase = prefs.sPenHoldToErase,
-                        saveToExternalFolder = prefs.saveToExternalFolder,
-                        externalFolderPath = repository.getExternalFolderPath()
+                        sPenHoldToErase = prefs.sPenHoldToErase
                     )
                 }
                 _boardState.update { state ->
@@ -751,7 +748,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     favouritesVerticalBias = b.favouritesVerticalBias,
                     sPenHoldToErase = h.sPenHoldToErase,
                     activePenType = b.penType,
-                    saveToExternalFolder = h.saveToExternalFolder,
                     autoStraightenLines = b.autoStraightenLines
                 )
             )
@@ -812,42 +808,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 syncEngine.onLocalSlateSaved(slateId)
             }
             refreshSlates()
-        }
-    }
-
-    fun setCurrentBoardColor(colorArgb: Long) {
-        val currentId = _boardState.value.slateId
-        if (currentId.isBlank()) return
-        val now = System.currentTimeMillis()
-        openDocColorUpdatedAt = now
-        _boardState.update { it.copy(noteColorArgb = colorArgb) }
-        viewModelScope.launch {
-            val updated = repository.setNoteCardColor(currentId, colorArgb)
-            if (updated != null && _boardState.value.slateId == currentId) {
-                openDocVersion = max(openDocVersion, updated.version)
-                openDocColorUpdatedAt = updated.noteColorUpdatedAt
-            }
-            syncEngine.onLocalSlateSaved(currentId)
-            refreshSlates()
-        }
-    }
-
-    fun toggleSaveToExternalFolder(context: Context) {
-        val next = !_homeState.value.saveToExternalFolder
-        _homeState.update {
-            it.copy(
-                saveToExternalFolder = next,
-                externalFolderPath = repository.getExternalFolderPath()
-            )
-        }
-        persistPrefs()
-        if (next) {
-            viewModelScope.launch {
-                repository.syncAllSlatesToExternalFolder()
-                showHomeToast("Slates mirrored to external storage")
-            }
-        } else {
-            showHomeToast("External folder storage disabled")
         }
     }
 
@@ -1065,6 +1025,12 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             startAutoSaveLoop()
             return
         }
+        _boardState.update { prev ->
+            prev.copy(
+                activePopover = ActivePopover.NONE,
+                showSelectionModeBar = false
+            )
+        }
         viewModelScope.launch {
             debouncedSaveJob?.cancel()
             val existedBefore = repository.getSlateBinaryFile(slateId).exists()
@@ -1098,7 +1064,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     images = doc.images,
                     shapes = doc.shapes,
                     pageTemplate = doc.pageTemplate,
-                    activePopover = ActivePopover.NONE,
                     selectedTextId = null,
                     editingTextId = null,
                     selectedImageId = null,
@@ -1291,13 +1256,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         _boardState.update { s ->
             if (s.activeTool == tool) {
                 if (tool == ToolType.SELECT) {
-                    val toggledMode = if (s.selectionMode == SelectionMode.FREEFORM) {
-                        SelectionMode.RECTANGLE
-                    } else {
-                        SelectionMode.FREEFORM
-                    }
                     s.copy(
-                        selectionMode = toggledMode,
+                        showSelectionModeBar = !s.showSelectionModeBar,
                         activePopover = ActivePopover.NONE
                     )
                 } else {
@@ -1310,6 +1270,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         ToolType.SELECT -> ActivePopover.NONE
                     }
                     s.copy(
+                        showSelectionModeBar = false,
                         activePopover = if (targetPopover == ActivePopover.NONE || s.activePopover == targetPopover) {
                             ActivePopover.NONE
                         } else {
@@ -1320,6 +1281,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 s.copy(
                     activeTool = tool,
+                    showSelectionModeBar = false,
                     activePopover = ActivePopover.NONE,
                     isCustomizingFavourites = false,
                     selectedImageId = null,
@@ -1354,6 +1316,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         _boardState.update { s ->
             s.copy(
                 activePopover = if (s.activePopover == popover) ActivePopover.NONE else popover,
+                showSelectionModeBar = false,
                 isCustomizingFavourites = false
             )
         }
@@ -1365,6 +1328,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             s.copy(
                 texts = filteredTexts,
                 activePopover = ActivePopover.NONE,
+                showSelectionModeBar = false,
                 isCustomizingFavourites = false,
                 selectedImageId = null,
                 selectedTextId = null,
@@ -1829,12 +1793,15 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             lineEraseSnapshotCaptured = false
         }
         _boardState.update { s ->
-            if (s.isActivelyDrawing == drawing && (!drawing || s.activePopover == ActivePopover.NONE)) {
+            if (s.isActivelyDrawing == drawing &&
+                (!drawing || (s.activePopover == ActivePopover.NONE && !s.showSelectionModeBar))
+            ) {
                 s
             } else {
                 s.copy(
                     isActivelyDrawing = drawing,
-                    activePopover = if (drawing) ActivePopover.NONE else s.activePopover
+                    activePopover = if (drawing) ActivePopover.NONE else s.activePopover,
+                    showSelectionModeBar = if (drawing) false else s.showSelectionModeBar
                 )
             }
         }
@@ -2992,30 +2959,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun exportBoardForShare(
-        solidBackground: Boolean,
-        solidBgColorArgb: Int,
-        onReady: (Uri) -> Unit
-    ) {
-        val s = _boardState.value
-        if (s.isExporting) return
-        _boardState.update { it.copy(isExporting = true, activePopover = ActivePopover.NONE) }
-        viewModelScope.launch {
-            saveCurrentBoardInternal(showBadge = false)
-            val doc = buildCurrentBoardDocumentSnapshot()
-            val uri = repository.exportBoardToShareUri(
-                document = doc,
-                solidBackground = solidBackground,
-                isDarkCanvas = _homeState.value.darkMode,
-                solidBackgroundArgb = solidBgColorArgb
-            )
-            _boardState.update { it.copy(isExporting = false) }
-            if (uri != null) {
-                onReady(uri)
-            }
-        }
-    }
-
     /**
      * Share Option 1: Exports the current slate in its original `.slate` format
      * (including any embedded `img_h_*.webp` assets) and delivers a shareable [Uri].
@@ -3592,23 +3535,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
             refreshSlates()
         }
         showNoteToast(if (next) "Drive backup enabled for this note" else "Drive backup disabled for this note")
-    }
-
-    fun setCurrentNoteColor(colorArgb: Long) {
-        val currentId = _noteState.value.slateId
-        if (currentId.isBlank()) return
-        val now = System.currentTimeMillis()
-        noteOpenDocColorUpdatedAt = now
-        _noteState.update { it.copy(noteColorArgb = colorArgb) }
-        viewModelScope.launch {
-            val updated = repository.setNoteCardColor(currentId, colorArgb)
-            if (updated != null && _noteState.value.slateId == currentId) {
-                noteOpenDocVersion = max(noteOpenDocVersion, updated.version)
-                noteOpenDocColorUpdatedAt = updated.noteColorUpdatedAt
-            }
-            syncEngine.onLocalSlateSaved(currentId)
-            refreshSlates()
-        }
     }
 
     fun deleteCurrentNote(onDeleted: () -> Unit) {

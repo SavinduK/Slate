@@ -286,7 +286,6 @@ fun SlateAppNavHost(
                 onToggleSPenHoldToErase = viewModel::toggleSPenHoldToErase,
                 onToggleSlateBackup = viewModel::toggleSlateBackup,
                 onChangeSlateColor = viewModel::setNoteColorFromHome,
-                onToggleSaveToExternalFolder = { viewModel.toggleSaveToExternalFolder(context) },
                 onSignInDrive = {
                     val act = context.findHostActivity()
                     if (act != null) {
