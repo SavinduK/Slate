@@ -111,7 +111,7 @@ fun FolderNameGlassDialog(
             Column(
                 modifier = Modifier
                     .widthIn(min = 280.dp, max = 340.dp)
-                    .liquidGlass(shape = RoundedCornerShape(32.dp))
+                    .liquidGlass(shape = RoundedCornerShape(32.dp), isMenu = true)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -246,7 +246,7 @@ fun FolderContextGlassDialog(
                 Column(
                     modifier = Modifier
                         .widthIn(min = 260.dp, max = 320.dp)
-                        .liquidGlass(shape = RoundedCornerShape(32.dp))
+                        .liquidGlass(shape = RoundedCornerShape(32.dp), isMenu = true)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -361,7 +361,7 @@ fun ManageFoldersGlassDialog(
             Column(
                 modifier = Modifier
                     .widthIn(min = 304.dp, max = 380.dp)
-                    .liquidGlass(shape = RoundedCornerShape(32.dp))
+                    .liquidGlass(shape = RoundedCornerShape(32.dp), isMenu = true)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -572,7 +572,7 @@ fun MoveToFolderGlassDialog(
             Column(
                 modifier = Modifier
                     .widthIn(min = 288.dp, max = 352.dp)
-                    .liquidGlass(shape = RoundedCornerShape(32.dp))
+                    .liquidGlass(shape = RoundedCornerShape(32.dp), isMenu = true)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,

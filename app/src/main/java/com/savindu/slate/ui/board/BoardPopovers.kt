@@ -115,7 +115,7 @@ fun LiquidPopoverContainer(
         Box(
             modifier = Modifier
                 .widthIn(min = 272.dp, max = 332.dp)
-                .liquidGlass(shape = RoundedCornerShape(30.dp))
+                .liquidGlass(shape = RoundedCornerShape(30.dp), isMenu = true)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

@@ -10,6 +10,7 @@ import android.net.NetworkCapabilities
 import com.savindu.slate.data.SlateRepository
 import com.savindu.slate.model.DriveSyncUiState
 import com.savindu.slate.model.SlateDocument
+import com.savindu.slate.model.SlateMode
 import com.savindu.slate.model.SyncStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,7 @@ class DriveSyncEngine private constructor(context: Context) {
         private const val TOMBSTONE_MANIFEST_NAME = "slate_tombstones.json"
         private const val FOLDERS_MANIFEST_NAME = "slate_folders_manifest.json"
         private const val SLATE_MIME = "application/octet-stream"
+        private const val TXT_MIME = "text/plain"
         private const val PNG_MIME = "image/png"
         private const val WEBP_MIME = "image/webp"
         private const val JSON_MIME = "application/json"
@@ -507,8 +509,16 @@ class DriveSyncEngine private constructor(context: Context) {
                     rf.name.endsWith(".slate") -> {
                         val sId = SlateRepository.extractSlateIdFromFileName(rf.name) ?: continue
                         val prev = remoteSlateFiles[sId]
-                        if (prev == null || rf.modifiedTimeMs > prev.modifiedTimeMs) {
+                        if (prev == null || (!prev.name.endsWith(".txt") && rf.modifiedTimeMs > prev.modifiedTimeMs)) {
                             remoteSlateFiles[sId] = rf
+                        }
+                    }
+
+                    rf.name.endsWith(".txt") -> {
+                        val nId = SlateRepository.extractNoteIdFromFileName(rf.name) ?: continue
+                        val prev = remoteSlateFiles[nId]
+                        if (prev == null || !prev.name.endsWith(".txt") || rf.modifiedTimeMs > prev.modifiedTimeMs) {
+                            remoteSlateFiles[nId] = rf
                         }
                     }
 
@@ -712,14 +722,14 @@ class DriveSyncEngine private constructor(context: Context) {
                         email = activeEmail,
                         folderId = folderId
                     )
-                    val binaryFile = repository.getSlateBinaryFile(slateId)
-                    if (!binaryFile.exists()) {
+                    val localStorageFile = localStorageFileForDoc(localDoc)
+                    if (!localStorageFile.exists()) {
                         repository.saveSlate(localDoc, isDarkCanvas, preserveExactVersion = true)
                     }
                     val uploadedSlate = restClient.uploadLocalFile(
-                        localFile = binaryFile,
-                        remoteName = SlateRepository.slateDriveFileName(slateId),
-                        mimeType = SLATE_MIME,
+                        localFile = localStorageFile,
+                        remoteName = remoteFileNameForDoc(localDoc),
+                        mimeType = mimeTypeForDoc(localDoc),
                         existingFileId = null,
                         signedInEmail = activeEmail,
                         parentFolderId = targetParentId
@@ -744,7 +754,7 @@ class DriveSyncEngine private constructor(context: Context) {
                         fileId = remoteFile.id,
                         signedInEmail = activeEmail
                     )
-                    val downloadedDoc = SlateRepository.deserializeDocumentFromBytes(remoteBytes)
+                    val downloadedDoc = decodeRemoteDocument(slateId, remoteFile, remoteBytes)
                     if (downloadedDoc != null) {
                         ensureDocImagesDownloaded(
                             doc = downloadedDoc,
@@ -816,9 +826,9 @@ class DriveSyncEngine private constructor(context: Context) {
                                 grantAnyoneReader = isExtShared
                             )
                             val uploadedSlate = restClient.uploadLocalFile(
-                                localFile = repository.getSlateBinaryFile(slateId),
-                                remoteName = SlateRepository.slateDriveFileName(slateId),
-                                mimeType = SLATE_MIME,
+                                localFile = localStorageFileForDoc(localDoc),
+                                remoteName = remoteFileNameForDoc(localDoc),
+                                mimeType = mimeTypeForDoc(localDoc),
                                 existingFileId = remoteFile.id,
                                 signedInEmail = activeEmail,
                                 parentFolderId = targetParentId,
@@ -852,7 +862,7 @@ class DriveSyncEngine private constructor(context: Context) {
                                 fileId = remoteFile.id,
                                 signedInEmail = activeEmail
                             )
-                            val remoteDoc = SlateRepository.deserializeDocumentFromBytes(remoteBytes)
+                            val remoteDoc = decodeRemoteDocument(slateId, remoteFile, remoteBytes)
                             if (remoteDoc != null) {
                                 ensureDocImagesDownloaded(
                                     doc = remoteDoc,
@@ -885,7 +895,7 @@ class DriveSyncEngine private constructor(context: Context) {
                                 fileId = remoteFile.id,
                                 signedInEmail = activeEmail
                             )
-                            val remoteDoc = SlateRepository.deserializeDocumentFromBytes(remoteBytes)
+                            val remoteDoc = decodeRemoteDocument(slateId, remoteFile, remoteBytes)
                             if (remoteDoc != null) {
                                 val mergedDoc = SlateCrdtMerger.mergeDocuments(localDoc, remoteDoc)
                                 ensureDocImagesDownloaded(
@@ -910,9 +920,9 @@ class DriveSyncEngine private constructor(context: Context) {
 
                                 val uploadedMerged = if (SlateCrdtMerger.hasContentDifference(mergedDoc, remoteDoc)) {
                                     restClient.uploadLocalFile(
-                                        localFile = repository.getSlateBinaryFile(slateId),
-                                        remoteName = SlateRepository.slateDriveFileName(slateId),
-                                        mimeType = SLATE_MIME,
+                                        localFile = localStorageFileForDoc(mergedDoc),
+                                        remoteName = remoteFileNameForDoc(mergedDoc),
+                                        mimeType = mimeTypeForDoc(mergedDoc),
                                         existingFileId = remoteFile.id,
                                         signedInEmail = activeEmail,
                                         parentFolderId = targetParentId,
@@ -1025,8 +1035,8 @@ class DriveSyncEngine private constructor(context: Context) {
                 val localDoc = repository.loadSlate(slateId)
                     ?: throw IllegalStateException("Slate not found locally")
 
-                val binaryFile = repository.getSlateBinaryFile(slateId)
-                if (!binaryFile.exists()) {
+                val storageFile = localStorageFileForDoc(localDoc)
+                if (!storageFile.exists()) {
                     repository.saveSlate(localDoc, isDarkCanvas, preserveExactVersion = true)
                 }
 
@@ -1056,9 +1066,9 @@ class DriveSyncEngine private constructor(context: Context) {
                 }
 
                 val uploadedSlate = restClient.uploadLocalFile(
-                    localFile = repository.getSlateBinaryFile(slateId),
-                    remoteName = SlateRepository.slateDriveFileName(slateId),
-                    mimeType = SLATE_MIME,
+                    localFile = localStorageFileForDoc(localDoc),
+                    remoteName = remoteFileNameForDoc(localDoc),
+                    mimeType = mimeTypeForDoc(localDoc),
                     existingFileId = prevRecord?.driveFileId,
                     signedInEmail = activeEmail,
                     parentFolderId = folderId,
@@ -1139,6 +1149,23 @@ class DriveSyncEngine private constructor(context: Context) {
                     signedInEmail = activeEmail
                 )
                 val remoteDoc = SlateRepository.deserializeDocumentFromBytes(remoteBytes)
+                    ?: if (remoteMeta?.name?.endsWith(".txt") == true || remoteMeta?.mimeType == TXT_MIME) {
+                        val extractedId = remoteMeta?.name?.let { SlateRepository.extractNoteIdFromFileName(it) }
+                            ?: java.util.UUID.randomUUID().toString()
+                        val modTs = remoteMeta?.modifiedTimeMs ?: System.currentTimeMillis()
+                        SlateDocument(
+                            id = extractedId,
+                            title = "",
+                            updatedAt = modTs,
+                            version = 1L,
+                            titleUpdatedAt = 0L,
+                            mode = SlateMode.NOTE,
+                            noteText = remoteBytes.toString(Charsets.UTF_8),
+                            noteUpdatedAt = modTs
+                        )
+                    } else {
+                        null
+                    }
                     ?: throw IllegalArgumentException("This Drive file is not a valid Slate note")
 
                 val isDarkCanvas = repository.loadPreferences().darkModeOverride == true
@@ -1201,6 +1228,48 @@ class DriveSyncEngine private constructor(context: Context) {
                 Result.failure(t)
             }
         }
+    }
+
+    private fun localStorageFileForDoc(doc: SlateDocument): java.io.File {
+        return if (doc.mode == SlateMode.NOTE) {
+            repository.getNoteTxtFile(doc.id)
+        } else {
+            repository.getSlateBinaryFile(doc.id)
+        }
+    }
+
+    private fun remoteFileNameForDoc(doc: SlateDocument): String {
+        return if (doc.mode == SlateMode.NOTE) {
+            SlateRepository.noteTxtFileName(doc.id)
+        } else {
+            SlateRepository.slateDriveFileName(doc.id)
+        }
+    }
+
+    private fun mimeTypeForDoc(doc: SlateDocument): String {
+        return if (doc.mode == SlateMode.NOTE) TXT_MIME else SLATE_MIME
+    }
+
+    private fun decodeRemoteDocument(
+        slateId: String,
+        remoteFile: DriveRestClient.RemoteDriveFile,
+        remoteBytes: ByteArray
+    ): SlateDocument? {
+        if (remoteFile.name.endsWith(".txt") || remoteFile.mimeType == TXT_MIME) {
+            val text = remoteBytes.toString(Charsets.UTF_8)
+            val ts = remoteFile.modifiedTimeMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            return SlateDocument(
+                id = slateId,
+                title = "",
+                updatedAt = ts,
+                version = 1L,
+                titleUpdatedAt = 0L,
+                mode = SlateMode.NOTE,
+                noteText = text,
+                noteUpdatedAt = ts
+            )
+        }
+        return SlateRepository.deserializeDocumentFromBytes(remoteBytes)
     }
 
     private suspend fun ensureDocImagesUploaded(

@@ -2,8 +2,6 @@ package com.savindu.slate.ui.note
 
 import android.app.Activity
 import android.app.PendingIntent
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
@@ -91,7 +89,7 @@ fun NoteSettingsGlassPopover(
         Column(
             modifier = Modifier
                 .widthIn(min = 264.dp, max = 324.dp)
-                .liquidGlass(shape = RoundedCornerShape(28.dp))
+                .liquidGlass(shape = RoundedCornerShape(28.dp), isMenu = true)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -161,7 +159,6 @@ fun NoteShareGlassPopover(
     val signInNeededNotice = stringResource(R.string.share_link_sign_in_needed)
     val shareLinkBodyTemplate = stringResource(R.string.share_note_link_body_template)
     val noteLabel = stringResource(R.string.note_badge_label)
-    val copiedNotice = stringResource(R.string.note_copied_text)
     val solidBgArgb = palette.canvasBackground.toArgb()
 
     AnimatedVisibility(
@@ -182,7 +179,7 @@ fun NoteShareGlassPopover(
         Column(
             modifier = Modifier
                 .widthIn(min = 264.dp, max = 324.dp)
-                .liquidGlass(shape = RoundedCornerShape(28.dp))
+                .liquidGlass(shape = RoundedCornerShape(28.dp), isMenu = true)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -236,37 +233,6 @@ fun NoteShareGlassPopover(
                         putExtra(Intent.EXTRA_TEXT, uiState.content)
                     }
                     context.startActivity(Intent.createChooser(shareIntent, null))
-                }
-            )
-
-            NoteShareOptionCard(
-                icon = SlateIconType.COPY,
-                title = stringResource(R.string.note_copy_text),
-                subtitle = null,
-                testTag = "note_copy_text_button",
-                onClick = {
-                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cb?.setPrimaryClip(ClipData.newPlainText(noteLabel, uiState.content))
-                    onDismiss()
-                    viewModel.showNoteToast(copiedNotice)
-                }
-            )
-
-            NoteShareOptionCard(
-                icon = SlateIconType.FILE_SLATE,
-                title = stringResource(R.string.share_option_original),
-                subtitle = stringResource(R.string.share_option_original_sub),
-                testTag = "note_share_slate_button",
-                onClick = {
-                    onDismiss()
-                    viewModel.exportNoteOriginalSlate { uri ->
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/octet-stream"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(intent, null))
-                    }
                 }
             )
 

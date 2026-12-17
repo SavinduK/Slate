@@ -2388,21 +2388,6 @@ private fun PlacedImageInteractiveOverlay(
             }
             .testTag("image_selection_box_${item.id}")
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .border(
-                    width = 1.4.dp,
-                    brush = Brush.linearGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.90f),
-                            Color(0xFF60A5FA).copy(alpha = 0.80f)
-                        )
-                    ),
-                    shape = RoundedCornerShape(16.dp)
-                )
-        )
-
         val alignments = listOf(
             Alignment.TopStart,
             Alignment.TopEnd,
@@ -2414,19 +2399,34 @@ private fun PlacedImageInteractiveOverlay(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = 11.dp, y = (-11).dp)
-                        .size(26.dp)
-                        .testTag("image_delete_button_${item.id}")
-                        .liquidGlass(shape = CircleShape)
-                        .clickable(onClick = onDelete),
+                        .offset(x = 24.dp, y = (-24).dp)
+                        .size(48.dp)
+                        .testTag("image_delete_touch_${item.id}")
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDelete
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    SlateVectorIcon(
-                        icon = SlateIconType.CLOSE,
-                        contentDescription = stringResource(R.string.delete_item),
-                        size = 13.dp,
-                        tint = Color(0xFFE11D48)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(5.2.dp)
+                            .testTag("image_delete_button_${item.id}")
+                            .liquidGlass(
+                                shape = CircleShape,
+                                surfaceColorOverride = Color.White.copy(alpha = 0.06f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SlateVectorIcon(
+                            icon = SlateIconType.CLOSE,
+                            contentDescription = stringResource(R.string.delete_item),
+                            size = 2.6.dp,
+                            tint = Color.Black,
+                            strokeWidthDp = 0.75.dp
+                        )
+                    }
                 }
             } else {
                 val isLeft = align == Alignment.TopStart || align == Alignment.BottomStart
@@ -2435,10 +2435,10 @@ private fun PlacedImageInteractiveOverlay(
                     modifier = Modifier
                         .align(align)
                         .offset(
-                            x = if (isLeft) (-14).dp else 14.dp,
-                            y = if (isTop) (-14).dp else 14.dp
+                            x = if (isLeft) (-24).dp else 24.dp,
+                            y = if (isTop) (-24).dp else 24.dp
                         )
-                        .size(28.dp)
+                        .size(48.dp)
                         .testTag("image_resize_touch_${item.id}_$idx")
                         .pointerInput(item.id, idx) {
                             var started = false
@@ -2467,12 +2467,12 @@ private fun PlacedImageInteractiveOverlay(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(1.4.dp)
                             .testTag("image_resize_handle_${item.id}_$idx")
                             .clip(CircleShape)
                             .background(Color(0xFF2563EB))
                             .border(
-                                width = 1.2.dp,
+                                width = 0.3.dp,
                                 color = Color.White,
                                 shape = CircleShape
                             )
@@ -2577,7 +2577,7 @@ private fun CanvasHoldPasteGlassPopup(
             .onSizeChanged { measuredSize = it }
             .testTag("canvas_hold_paste_menu")
     ) {
-        GlassCapsule(cornerRadius = 999.dp) {
+        GlassCapsule(cornerRadius = 999.dp, isMenu = true) {
             Row(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,

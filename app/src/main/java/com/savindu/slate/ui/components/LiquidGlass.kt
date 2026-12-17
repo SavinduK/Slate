@@ -159,14 +159,15 @@ fun ProvideLiquidGlassBackdrop(
 fun Modifier.liquidGlass(
     shape: Shape = CircleShape,
     brightenAlpha: Float = 0f,
-    surfaceColorOverride: Color? = null
+    surfaceColorOverride: Color? = null,
+    isMenu: Boolean = false
 ): Modifier {
     val palette = LocalSlatePalette.current
     val backdrop = LocalLiquidGlassBackdrop.current
 
     var elementOffsetInRoot by remember { mutableStateOf(Offset.Zero) }
 
-    // Cache Android 12+ RenderNode with chained Blur (20dp) + Saturation Boost (1.42f)
+    // Cache Android 12+ RenderNode with chained Blur + Saturation Boost
     val blurNodeHolder = remember { BlurRenderNodeHolder() }
     val shadowPaint = remember {
         AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
@@ -174,8 +175,12 @@ fun Modifier.liquidGlass(
         }
     }
 
-    val baseTint = surfaceColorOverride ?: palette.glassTint
-    val maxTintAlpha = if (surfaceColorOverride != null) 0.58f else 0.45f
+    val baseTint = surfaceColorOverride ?: if (isMenu) palette.menuGlassSurface else palette.glassTint
+    val maxTintAlpha = when {
+        isMenu -> 0.96f
+        surfaceColorOverride != null -> 0.58f
+        else -> 0.45f
+    }
     val effectiveTintAlpha = (baseTint.alpha + brightenAlpha).coerceIn(0f, maxTintAlpha)
     val effectiveTint = baseTint.copy(alpha = effectiveTintAlpha)
 
@@ -255,8 +260,8 @@ fun Modifier.liquidGlass(
                     relX.isFinite() &&
                     relY.isFinite()
                 ) {
-                    // Android 12+ Real Backdrop Blur (20dp radius) + Vivid Saturation Boost (1.42)
-                    val blurRadiusPx = 20.dp.toPx()
+                    // Android 12+ Real Backdrop Blur + Saturation
+                    val blurRadiusPx = (if (isMenu) 32.dp else 20.dp).toPx()
 
                     blurNodeHolder.drawBlurredBackdrop(
                         drawScope = this,
@@ -266,19 +271,28 @@ fun Modifier.liquidGlass(
                         width = w.roundToInt().coerceAtLeast(2),
                         height = h.roundToInt().coerceAtLeast(2),
                         blurRadiusPx = blurRadiusPx,
-                        saturation = 1.42f
+                        saturation = if (isMenu) 1.06f else 1.42f
                     )
 
-                    // Clear translucent white glass fill (6-12% light / 8-14% dark)
+                    // Frosted tint fill (high legibility scrim for menus, clear white tint for bars)
                     drawRect(color = effectiveTint)
                 } else {
                     // Below API 31 (or when no backdrop source provided):
-                    // Preserve surfaceColorOverride tint if supplied, otherwise clear white gradient
-                    val fallbackBrush = if (surfaceColorOverride != null) {
+                    val fallbackBrush = if (isMenu || surfaceColorOverride != null) {
+                        val fallbackTopAlpha = if (isMenu) {
+                            (effectiveTintAlpha * 1.03f).coerceIn(0f, 0.96f)
+                        } else {
+                            (effectiveTintAlpha * 1.04f).coerceIn(0f, 0.62f)
+                        }
+                        val fallbackBottomAlpha = if (isMenu) {
+                            (effectiveTintAlpha * 0.94f).coerceIn(0f, 0.92f)
+                        } else {
+                            (effectiveTintAlpha * 0.78f).coerceIn(0f, 0.48f)
+                        }
                         Brush.verticalGradient(
                             colors = listOf(
-                                surfaceColorOverride.copy(alpha = (effectiveTintAlpha * 1.04f).coerceIn(0f, 0.62f)),
-                                surfaceColorOverride.copy(alpha = (effectiveTintAlpha * 0.78f).coerceIn(0f, 0.48f))
+                                baseTint.copy(alpha = fallbackTopAlpha),
+                                baseTint.copy(alpha = fallbackBottomAlpha)
                             )
                         )
                     } else {
@@ -573,13 +587,15 @@ fun GlassCapsule(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 999.dp,
     brightenAlpha: Float = 0f,
+    isMenu: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = if (cornerRadius >= 500.dp) CircleShape else RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier.liquidGlass(
             shape = shape,
-            brightenAlpha = brightenAlpha
+            brightenAlpha = brightenAlpha,
+            isMenu = isMenu
         ),
         content = content
     )
@@ -716,6 +732,7 @@ fun GlassPillButton(
     onLongClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     active: Boolean = false,
+    isMenu: Boolean = false,
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalSlatePalette.current
@@ -765,7 +782,8 @@ fun GlassPillButton(
             .liquidGlass(
                 shape = CircleShape,
                 brightenAlpha = pressBrighten,
-                surfaceColorOverride = if (active) palette.glassBubbleActive else null
+                surfaceColorOverride = if (active) palette.glassBubbleActive else null,
+                isMenu = isMenu
             )
             .then(clickMod),
         contentAlignment = Alignment.Center,

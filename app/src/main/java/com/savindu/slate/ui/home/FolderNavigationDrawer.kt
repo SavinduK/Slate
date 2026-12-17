@@ -364,7 +364,7 @@ fun FolderNavigationGlassDrawer(
                     .fillMaxHeight()
                     .fillMaxWidth(0.84f)
                     .widthIn(min = 282.dp, max = 340.dp)
-                    .liquidGlass(shape = drawerShape)
+                    .liquidGlass(shape = drawerShape, isMenu = true)
                     .pointerInput(Unit) {
                         detectHorizontalDragGestures(
                             onDragEnd = {

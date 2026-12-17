@@ -600,6 +600,7 @@ fun HomeScreen(
                                     showNewMenu = false
                                     onCreateNewNote()
                                 },
+                                isMenu = true,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("home_new_note_button")
@@ -630,6 +631,7 @@ fun HomeScreen(
                                     showNewMenu = false
                                     onCreateNew()
                                 },
+                                isMenu = true,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("home_new_slate_option_button")
@@ -724,7 +726,7 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .widthIn(min = 278.dp, max = 336.dp)
-                            .liquidGlass(shape = RoundedCornerShape(28.dp))
+                            .liquidGlass(shape = RoundedCornerShape(28.dp), isMenu = true)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -818,7 +820,7 @@ fun HomeScreen(
                         Column(
                             modifier = Modifier
                                 .widthIn(min = 250.dp, max = 310.dp)
-                                .liquidGlass(shape = RoundedCornerShape(32.dp))
+                                .liquidGlass(shape = RoundedCornerShape(32.dp), isMenu = true)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -1141,7 +1143,7 @@ fun HomeScreen(
                         Column(
                             modifier = Modifier
                                 .widthIn(min = 280.dp, max = 340.dp)
-                                .liquidGlass(shape = RoundedCornerShape(32.dp))
+                                .liquidGlass(shape = RoundedCornerShape(32.dp), isMenu = true)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -1662,7 +1664,7 @@ private fun NoteColorPickerGlassDialog(
                 Column(
                     modifier = Modifier
                         .widthIn(min = 264.dp, max = 330.dp)
-                        .liquidGlass(shape = RoundedCornerShape(32.dp))
+                        .liquidGlass(shape = RoundedCornerShape(32.dp), isMenu = true)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,

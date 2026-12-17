@@ -24,6 +24,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.savindu.slate.data.SlateRepository
 import com.savindu.slate.model.PlacedImageItem
 import com.savindu.slate.ui.board.BoardScreen
+import com.savindu.slate.ui.theme.DarkSlatePalette
+import com.savindu.slate.ui.theme.LightSlatePalette
 import com.savindu.slate.ui.theme.SlateTheme
 import com.savindu.slate.viewmodel.SlateViewModel
 import kotlinx.coroutines.runBlocking
@@ -130,14 +132,25 @@ class BoardImageInteractionTest {
         composeTestRule.waitForIdle()
         assertEquals(placed.id, vm.boardState.value.selectedImageId)
 
-        // Verify corner resize handles are crisp 7.dp corner points (<= 8.5.dp)
+        // Verify corner resize handles are reduced by 80% (7.dp -> 1.4.dp, <= 2.5.dp)
         listOf(0, 2, 3).forEach { idx ->
             val bounds = composeTestRule
                 .onNodeWithTag("image_resize_handle_${placed.id}_$idx", useUnmergedTree = true)
                 .getUnclippedBoundsInRoot()
-            assertTrue("Handle $idx width should be <= 8.5.dp, was ${bounds.width}", bounds.width.value <= 8.5f)
-            assertTrue("Handle $idx height should be <= 8.5.dp, was ${bounds.height}", bounds.height.value <= 8.5f)
+            assertTrue("Handle $idx width should be <= 2.5.dp, was ${bounds.width}", bounds.width.value <= 2.5f)
+            assertTrue("Handle $idx height should be <= 2.5.dp, was ${bounds.height}", bounds.height.value <= 2.5f)
         }
+
+        // Verify close button visual is reduced by 80% (26.dp -> 5.2.dp, <= 6.5.dp)
+        val deleteVisualBounds = composeTestRule
+            .onNodeWithTag("image_delete_button_${placed.id}", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot()
+        assertTrue("Delete icon width should be <= 6.5.dp, was ${deleteVisualBounds.width}", deleteVisualBounds.width.value <= 6.5f)
+        assertTrue("Delete icon height should be <= 6.5.dp, was ${deleteVisualBounds.height}", deleteVisualBounds.height.value <= 6.5f)
+
+        // Verify menu glass palettes prevent background images from bleeding through text
+        assertTrue("Light menu frosted surface alpha must be >= 0.85f", LightSlatePalette.menuGlassSurface.alpha >= 0.85f)
+        assertTrue("Dark menu frosted surface alpha must be >= 0.85f", DarkSlatePalette.menuGlassSurface.alpha >= 0.85f)
 
         // Verify bottom-right screen coordinates pill starts at "0, 0"
         composeTestRule.onNodeWithTag("screen_coordinates_pill").assertIsDisplayed()
@@ -263,6 +276,12 @@ class BoardImageInteractionTest {
         assertTrue(afterMove.y > beforeMove.y + 30f)
         assertEquals(Offset.Zero, vm.boardState.value.panOffset)
         assertNotNull(vm.boardState.value.selectedImageId)
+
+        // 4. Tapping the ergonomic close button touch target removes the selected image cleanly
+        composeTestRule.onNodeWithTag("image_delete_touch_${placed.id}", useUnmergedTree = true).performClick()
+        composeTestRule.waitForIdle()
+        assertTrue("Clicking image close button should delete image", vm.boardState.value.images.isEmpty())
+        assertNull(vm.boardState.value.selectedImageId)
     }
 
     private fun dispatchStylusStroke(view: View, points: List<Offset>) {

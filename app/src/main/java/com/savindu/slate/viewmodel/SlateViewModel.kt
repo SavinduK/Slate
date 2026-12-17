@@ -1033,7 +1033,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             debouncedSaveJob?.cancel()
-            val existedBefore = repository.getSlateBinaryFile(slateId).exists()
+            val existedBefore = repository.doesSlateExist(slateId)
             val doc = repository.loadSlate(slateId) ?: repository.createNewSlate("Untitled Slate")
             if (!existedBefore) {
                 syncEngine.onLocalSlateSaved(doc.id)
@@ -3276,7 +3276,7 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                 val savedPrev = repository.saveSlate(prevSnapshot, isDarkCanvas = _homeState.value.darkMode)
                 syncEngine.onLocalSlateSaved(savedPrev.id)
             }
-            val existedBefore = repository.getSlateBinaryFile(slateId).exists()
+            val existedBefore = repository.doesSlateExist(slateId)
             val doc = repository.loadSlate(slateId) ?: repository.createNewSlate(
                 defaultTitle = "",
                 mode = SlateMode.NOTE
@@ -3576,20 +3576,6 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun exportNoteOriginalSlate(onReady: (Uri) -> Unit) {
-        val s = _noteState.value
-        if (s.isExporting || s.slateId.isBlank()) return
-        _noteState.update { it.copy(isExporting = true) }
-        viewModelScope.launch {
-            saveCurrentNoteInternal(showBadge = false)
-            val doc = repository.loadSlate(s.slateId) ?: buildCurrentNoteDocumentSnapshot()
-            val uri = repository.exportOriginalSlateToShareUri(doc)
-            _noteState.update { it.copy(isExporting = false) }
-            if (uri != null) {
-                onReady(uri)
-            }
-        }
-    }
 
     fun exportNotePdfA4(
         solidBgColorArgb: Int,

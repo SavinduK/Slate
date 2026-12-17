@@ -125,8 +125,8 @@ class NotesUiRobolectricTest {
             composeRule.onAllNodesWithTag("note_share_text_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("note_share_text_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("note_copy_text_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("note_share_slate_button").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("note_copy_text_button", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodesWithTag("note_share_slate_button", useUnmergedTree = true).assertCountEquals(0)
         composeRule.onNodeWithTag("note_share_pdf_button").assertIsDisplayed()
         composeRule.onNodeWithTag("note_share_link_button").assertIsDisplayed()
         // Dismiss Note Share popover

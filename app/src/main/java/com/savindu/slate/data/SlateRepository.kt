@@ -64,9 +64,19 @@ class SlateRepository(private val context: Context) {
     private val noteDocsFile = File(context.filesDir, "note_docs.bin")
     private val notePreviews = java.util.Collections.synchronizedMap(HashMap<String, String>())
     private val noteCardColors = java.util.Collections.synchronizedMap(HashMap<String, Long>())
+    private val noteDocsMeta = java.util.Collections.synchronizedMap(HashMap<String, NoteMetaRecord>())
 
     private val ioMutex = Mutex()
     private val bitmapCache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
+
+    private data class NoteMetaRecord(
+        val preview: String = "",
+        val colorArgb: Long = 0L,
+        val updatedAt: Long = 0L,
+        val version: Long = 1L,
+        val noteUpdatedAt: Long = 0L,
+        val noteColorUpdatedAt: Long = 0L
+    )
 
     init {
         try {
@@ -85,6 +95,42 @@ class SlateRepository(private val context: Context) {
                 DataInputStream(BufferedInputStream(FileInputStream(noteDocsFile))).use { inp ->
                     val firstInt = inp.readInt()
                     when (firstInt) {
+                        NOTE_DOCS_MAGIC_V4 -> {
+                            val previewCount = inp.readInt().coerceIn(0, 10000)
+                            repeat(previewCount) {
+                                val id = inp.readUTF()
+                                val preview = inp.readUTF()
+                                if (id.isNotBlank()) {
+                                    notePreviews[id] = preview
+                                }
+                            }
+                            val colorCount = inp.readInt().coerceIn(0, 10000)
+                            repeat(colorCount) {
+                                val id = inp.readUTF()
+                                val colorArgb = inp.readLong()
+                                if (id.isNotBlank() && colorArgb != 0L) {
+                                    noteCardColors[id] = colorArgb
+                                }
+                            }
+                            val metaCount = inp.readInt().coerceIn(0, 10000)
+                            repeat(metaCount) {
+                                val id = inp.readUTF()
+                                val updatedAt = inp.readLong()
+                                val version = inp.readLong()
+                                val noteUpdatedAt = inp.readLong()
+                                val noteColorUpdatedAt = inp.readLong()
+                                if (id.isNotBlank()) {
+                                    noteDocsMeta[id] = NoteMetaRecord(
+                                        preview = notePreviews[id].orEmpty(),
+                                        colorArgb = noteCardColors[id] ?: 0L,
+                                        updatedAt = updatedAt,
+                                        version = version,
+                                        noteUpdatedAt = noteUpdatedAt,
+                                        noteColorUpdatedAt = noteColorUpdatedAt
+                                    )
+                                }
+                            }
+                        }
                         NOTE_DOCS_MAGIC_V3 -> {
                             val previewCount = inp.readInt().coerceIn(0, 10000)
                             repeat(previewCount) {
@@ -153,6 +199,7 @@ class SlateRepository(private val context: Context) {
         private const val FORMAT_VERSION_V10 = 10
         private const val NOTE_DOCS_MAGIC_V2 = -0x534E4F54
         private const val NOTE_DOCS_MAGIC_V3 = -0x534E4F53
+        private const val NOTE_DOCS_MAGIC_V4 = -0x534E4F52
         private const val PREFS_MAGIC = 0x53505246 // "SPRF"
         private const val FOLDERS_MAGIC = 0x53464C44 // "SFLD"
         private const val FOLDERS_VERSION = 1
@@ -172,12 +219,19 @@ class SlateRepository(private val context: Context) {
         }
 
         fun slateDriveFileName(slateId: String): String = "slate_$slateId.slate"
+        fun noteTxtFileName(slateId: String): String = "note_$slateId.txt"
         fun thumbDriveFileName(slateId: String): String = "slate_$slateId.png"
 
         fun extractSlateIdFromFileName(name: String): String? {
             if (!name.endsWith(".slate")) return null
             val stem = name.removeSuffix(".slate")
             return stem.removePrefix("slate_").takeIf { it.isNotBlank() }
+        }
+
+        fun extractNoteIdFromFileName(name: String): String? {
+            if (!name.endsWith(".txt")) return null
+            val stem = name.removeSuffix(".txt")
+            return stem.removePrefix("note_").takeIf { it.isNotBlank() }
         }
 
         fun serializeDocumentToBytes(doc: SlateDocument): ByteArray {
@@ -633,12 +687,32 @@ class SlateRepository(private val context: Context) {
         return null
     }
 
+    private fun resolveExistingNoteTxtFileUnlocked(slateId: String): File? {
+        val canonical = File(slatesDir, noteTxtFileName(slateId))
+        if (canonical.exists()) return canonical
+        val legacy = File(slatesDir, "$slateId.txt")
+        if (legacy.exists()) return legacy
+        return null
+    }
+
     private fun resolveExistingThumbFileUnlocked(slateId: String): File? {
         val canonical = File(thumbsDir, thumbDriveFileName(slateId))
         if (canonical.exists()) return canonical
         val legacy = File(thumbsDir, "$slateId.png")
         if (legacy.exists()) return legacy
         return null
+    }
+
+    fun doesSlateExist(slateId: String): Boolean {
+        return resolveExistingNoteTxtFileUnlocked(slateId) != null ||
+            resolveExistingSlateFileUnlocked(slateId) != null
+    }
+
+    fun getNoteTxtFile(slateId: String): File {
+        val canonical = File(slatesDir, noteTxtFileName(slateId))
+        if (canonical.exists()) return canonical
+        val legacy = File(slatesDir, "$slateId.txt")
+        return if (legacy.exists()) legacy else canonical
     }
 
     fun getSlateBinaryFile(slateId: String): File {
@@ -1036,7 +1110,7 @@ class SlateRepository(private val context: Context) {
                         updatedAt = max(doc.updatedAt, now),
                         version = doc.version + 1L
                     )
-                    writeSlateBinaryOnlyUnlocked(updatedDoc)
+                    writeSlateRecordUnlocked(updatedDoc)
                 }
             }
 
@@ -1070,11 +1144,19 @@ class SlateRepository(private val context: Context) {
                         updatedAt = max(doc.updatedAt, now),
                         version = doc.version + 1L
                     )
-                    writeSlateBinaryOnlyUnlocked(updatedDoc)
+                    writeSlateRecordUnlocked(updatedDoc)
                 }
                 true
             }
         }
+
+    private fun writeSlateRecordUnlocked(doc: SlateDocument) {
+        if (doc.mode == SlateMode.NOTE) {
+            persistNoteMetadataAndTxtUnlocked(doc)
+        } else {
+            writeSlateBinaryOnlyUnlocked(doc)
+        }
+    }
 
     private fun writeSlateBinaryOnlyUnlocked(doc: SlateDocument) {
         val canonicalTarget = File(slatesDir, slateDriveFileName(doc.id))
@@ -1085,16 +1167,96 @@ class SlateRepository(private val context: Context) {
         temp.renameTo(canonicalTarget)
     }
 
+    private fun persistNoteMetadataAndTxtUnlocked(doc: SlateDocument) {
+        val canonicalTxt = File(slatesDir, noteTxtFileName(doc.id))
+        val tempTxt = File(slatesDir, "note_${doc.id}.txt.tmp")
+        FileOutputStream(tempTxt).use { out ->
+            out.write(doc.noteText.toByteArray(Charsets.UTF_8))
+        }
+        tempTxt.renameTo(canonicalTxt)
+
+        val legacyTxt = File(slatesDir, "${doc.id}.txt")
+        if (legacyTxt.exists() && legacyTxt.absolutePath != canonicalTxt.absolutePath) {
+            legacyTxt.delete()
+        }
+        // Text notes are never stored in .slate files
+        val staleCanonicalSlate = File(slatesDir, slateDriveFileName(doc.id))
+        if (staleCanonicalSlate.exists()) staleCanonicalSlate.delete()
+        val staleLegacySlate = File(slatesDir, "${doc.id}.slate")
+        if (staleLegacySlate.exists()) staleLegacySlate.delete()
+
+        val preview = extractNotePreviewSnippet(doc.noteText)
+        notePreviews[doc.id] = preview
+        if (doc.noteColorArgb != 0L) {
+            noteCardColors[doc.id] = doc.noteColorArgb
+        } else {
+            noteCardColors.remove(doc.id)
+        }
+        noteDocsMeta[doc.id] = NoteMetaRecord(
+            preview = preview,
+            colorArgb = doc.noteColorArgb,
+            updatedAt = doc.updatedAt,
+            version = max(1L, doc.version),
+            noteUpdatedAt = doc.noteUpdatedAt,
+            noteColorUpdatedAt = doc.noteColorUpdatedAt
+        )
+        saveNotePreviewsUnlocked()
+    }
+
     suspend fun listSlates(): List<SlateSummary> = withContext(Dispatchers.IO) {
         ioMutex.withLock {
-            val files = slatesDir.listFiles { f -> f.isFile && f.name.endsWith(".slate") }
-                ?: return@withLock emptyList()
+            val allFiles = slatesDir.listFiles { f ->
+                f.isFile && (f.name.endsWith(".txt") || f.name.endsWith(".slate"))
+            } ?: return@withLock emptyList()
             val foldersState = readFoldersIndexUnlocked()
             val validFolderIds = foldersState.folders.asSequence().map { it.id }.toHashSet()
 
-            val byId = LinkedHashMap<String, SlateSummary>(files.size)
-            for (file in files) {
+            val byId = LinkedHashMap<String, SlateSummary>(allFiles.size)
+            var indexDirty = false
+
+            // 1. Text notes (.txt)
+            for (file in allFiles) {
+                if (!file.name.endsWith(".txt")) continue
+                val id = extractNoteIdFromFileName(file.name) ?: continue
+                val meta = noteDocsMeta[id]
+                var preview = notePreviews[id]
+                if (preview == null) {
+                    preview = try {
+                        extractNotePreviewSnippet(file.readText(Charsets.UTF_8))
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    notePreviews[id] = preview
+                    indexDirty = true
+                }
+                val updatedAt = max(meta?.updatedAt ?: 0L, file.lastModified())
+                val colorArgb = noteCardColors[id] ?: meta?.colorArgb ?: 0L
+                val assignedFolder = foldersState.slateFolderMap[id]?.takeIf { it in validFolderIds }
+                val summary = SlateSummary(
+                    id = id,
+                    title = "",
+                    updatedAt = updatedAt,
+                    strokeCount = 0,
+                    folderId = assignedFolder,
+                    backupEnabled = !disabledBackupIds.contains(id),
+                    mode = SlateMode.NOTE,
+                    notePreview = preview,
+                    noteColorArgb = colorArgb
+                )
+                val existing = byId[id]
+                if (existing == null || summary.updatedAt >= existing.updatedAt) {
+                    byId[id] = summary
+                }
+            }
+            if (indexDirty) {
+                saveNotePreviewsUnlocked()
+            }
+
+            // 2. Drawing slates (.slate)
+            for (file in allFiles) {
+                if (!file.name.endsWith(".slate")) continue
                 val rawSummary = readSummaryQuick(file) ?: continue
+                if (byId.containsKey(rawSummary.id)) continue
                 val assignedFolder = foldersState.slateFolderMap[rawSummary.id]
                     ?.takeIf { it in validFolderIds }
                 val summary = rawSummary.copy(folderId = assignedFolder)
@@ -1135,7 +1297,8 @@ class SlateRepository(private val context: Context) {
         }
     }
 
-    fun isNoteSlateSync(id: String): Boolean = notePreviews.containsKey(id)
+    fun isNoteSlateSync(id: String): Boolean =
+        resolveExistingNoteTxtFileUnlocked(id) != null || notePreviews.containsKey(id)
 
     private fun extractNotePreviewSnippet(text: String): String {
         return text.trim()
@@ -1149,7 +1312,8 @@ class SlateRepository(private val context: Context) {
             DataOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { out ->
                 val snapshot = synchronized(notePreviews) { notePreviews.toMap() }
                 val colorSnapshot = synchronized(noteCardColors) { noteCardColors.toMap() }
-                out.writeInt(NOTE_DOCS_MAGIC_V3)
+                val metaSnapshot = synchronized(noteDocsMeta) { noteDocsMeta.toMap() }
+                out.writeInt(NOTE_DOCS_MAGIC_V4)
                 out.writeInt(snapshot.size)
                 for ((id, preview) in snapshot) {
                     out.writeUTF(id)
@@ -1159,6 +1323,14 @@ class SlateRepository(private val context: Context) {
                 for ((id, colorArgb) in colorSnapshot) {
                     out.writeUTF(id)
                     out.writeLong(colorArgb)
+                }
+                out.writeInt(metaSnapshot.size)
+                for ((id, meta) in metaSnapshot) {
+                    out.writeUTF(id)
+                    out.writeLong(meta.updatedAt)
+                    out.writeLong(meta.version)
+                    out.writeLong(meta.noteUpdatedAt)
+                    out.writeLong(meta.noteColorUpdatedAt)
                 }
             }
             tmp.renameTo(noteDocsFile)
@@ -1176,18 +1348,19 @@ class SlateRepository(private val context: Context) {
                 updatedAt = now,
                 version = doc.version + 1L
             )
-            writeSlateBinaryOnlyUnlocked(updated)
             if (updated.mode == SlateMode.NOTE) {
-                notePreviews.putIfAbsent(slateId, extractNotePreviewSnippet(updated.noteText))
+                persistNoteMetadataAndTxtUnlocked(updated)
             } else {
+                writeSlateBinaryOnlyUnlocked(updated)
                 notePreviews.remove(slateId)
+                noteDocsMeta.remove(slateId)
+                if (colorArgb != 0L) {
+                    noteCardColors[slateId] = colorArgb
+                } else {
+                    noteCardColors.remove(slateId)
+                }
+                saveNotePreviewsUnlocked()
             }
-            if (colorArgb != 0L) {
-                noteCardColors[slateId] = colorArgb
-            } else {
-                noteCardColors.remove(slateId)
-            }
-            saveNotePreviewsUnlocked()
             updated
         }
     }
@@ -1217,7 +1390,7 @@ class SlateRepository(private val context: Context) {
             val doc = loadSlateUnlocked(slateId)
             if (doc != null) {
                 val updated = doc.copy(backupEnabled = enabled)
-                writeSlateBinaryOnlyUnlocked(updated)
+                writeSlateRecordUnlocked(updated)
                 updated
             } else {
                 null
@@ -1287,14 +1460,49 @@ class SlateRepository(private val context: Context) {
     }
 
     private fun loadSlateUnlocked(id: String): SlateDocument? {
+        val txtFile = resolveExistingNoteTxtFileUnlocked(id)
+        if (txtFile != null) {
+            return try {
+                val noteText = txtFile.readText(Charsets.UTF_8)
+                val meta = noteDocsMeta[id]
+                val fileTs = txtFile.lastModified()
+                val folderId = readFoldersIndexUnlocked().slateFolderMap[id]
+                val updatedAt = max(meta?.updatedAt ?: 0L, fileTs)
+                val colorArgb = noteCardColors[id] ?: meta?.colorArgb ?: 0L
+                SlateDocument(
+                    id = id,
+                    title = "",
+                    updatedAt = updatedAt,
+                    version = max(1L, meta?.version ?: 1L),
+                    titleUpdatedAt = 0L,
+                    folderId = folderId,
+                    folderUpdatedAt = if (folderId != null) updatedAt else 0L,
+                    backupEnabled = !disabledBackupIds.contains(id),
+                    mode = SlateMode.NOTE,
+                    noteText = noteText,
+                    noteUpdatedAt = meta?.noteUpdatedAt ?: fileTs,
+                    noteColorArgb = colorArgb,
+                    noteColorUpdatedAt = meta?.noteColorUpdatedAt ?: 0L
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         val file = resolveExistingSlateFileUnlocked(id) ?: return null
-        return try {
+        val loaded = try {
             DataInputStream(BufferedInputStream(FileInputStream(file))).use { inp ->
                 readDocumentStream(inp)
             }
         } catch (_: Exception) {
             null
+        } ?: return null
+
+        // Automatically migrate any legacy .slate text note into plain .txt storage
+        if (loaded.mode == SlateMode.NOTE) {
+            persistNoteMetadataAndTxtUnlocked(loaded)
         }
+        return loaded
     }
 
     /**
@@ -1477,17 +1685,34 @@ class SlateRepository(private val context: Context) {
                 }
             }
 
-            val canonicalTarget = File(slatesDir, slateDriveFileName(docToWrite.id))
-            val temp = File(slatesDir, "${docToWrite.id}.tmp")
-            DataOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { out ->
-                writeDocumentStream(out, docToWrite)
-            }
-            temp.renameTo(canonicalTarget)
+            if (docToWrite.mode == SlateMode.NOTE) {
+                persistNoteMetadataAndTxtUnlocked(docToWrite)
+            } else {
+                val canonicalTarget = File(slatesDir, slateDriveFileName(docToWrite.id))
+                val temp = File(slatesDir, "${docToWrite.id}.tmp")
+                DataOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { out ->
+                    writeDocumentStream(out, docToWrite)
+                }
+                temp.renameTo(canonicalTarget)
 
-            // Clean up legacy <id>.slate filename if migrated to slate_<id>.slate
-            val legacyFile = File(slatesDir, "${docToWrite.id}.slate")
-            if (legacyFile.exists() && legacyFile.absolutePath != canonicalTarget.absolutePath) {
-                legacyFile.delete()
+                // Clean up legacy <id>.slate filename if migrated to slate_<id>.slate
+                val legacyFile = File(slatesDir, "${docToWrite.id}.slate")
+                if (legacyFile.exists() && legacyFile.absolutePath != canonicalTarget.absolutePath) {
+                    legacyFile.delete()
+                }
+                val staleTxt = File(slatesDir, noteTxtFileName(docToWrite.id))
+                if (staleTxt.exists()) staleTxt.delete()
+                val staleLegacyTxt = File(slatesDir, "${docToWrite.id}.txt")
+                if (staleLegacyTxt.exists()) staleLegacyTxt.delete()
+
+                notePreviews.remove(docToWrite.id)
+                noteDocsMeta.remove(docToWrite.id)
+                if (docToWrite.noteColorArgb != 0L) {
+                    noteCardColors[docToWrite.id] = docToWrite.noteColorArgb
+                } else {
+                    noteCardColors.remove(docToWrite.id)
+                }
+                saveNotePreviewsUnlocked()
             }
 
             // Generate compact thumbnail slate_<uuid>.png for Home screen & Drive sync
@@ -1499,18 +1724,6 @@ class SlateRepository(private val context: Context) {
                 disabledBackupIds.add(docToWrite.id)
             }
             saveDisabledBackupIdsUnlocked()
-
-            if (docToWrite.mode == SlateMode.NOTE) {
-                notePreviews[docToWrite.id] = extractNotePreviewSnippet(docToWrite.noteText)
-            } else {
-                notePreviews.remove(docToWrite.id)
-            }
-            if (docToWrite.noteColorArgb != 0L) {
-                noteCardColors[docToWrite.id] = docToWrite.noteColorArgb
-            } else {
-                noteCardColors.remove(docToWrite.id)
-            }
-            saveNotePreviewsUnlocked()
 
             docToWrite
         }
@@ -1656,6 +1869,8 @@ class SlateRepository(private val context: Context) {
     suspend fun deleteSlate(id: String) = withContext(Dispatchers.IO) {
         val doc = loadSlate(id)
         ioMutex.withLock {
+            File(slatesDir, noteTxtFileName(id)).delete()
+            File(slatesDir, "$id.txt").delete()
             File(slatesDir, slateDriveFileName(id)).delete()
             File(slatesDir, "$id.slate").delete()
             File(thumbsDir, thumbDriveFileName(id)).delete()
@@ -1665,7 +1880,8 @@ class SlateRepository(private val context: Context) {
             saveDisabledBackupIdsUnlocked()
             val removedPreview = notePreviews.remove(id) != null
             val removedColor = noteCardColors.remove(id) != null
-            if (removedPreview || removedColor) {
+            val removedMeta = noteDocsMeta.remove(id) != null
+            if (removedPreview || removedColor || removedMeta) {
                 saveNotePreviewsUnlocked()
             }
 

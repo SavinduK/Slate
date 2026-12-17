@@ -1630,6 +1630,43 @@ class ExampleRobolectricTest {
         assertTrue("Top viewport stroke should be clearly rendered near top of preview", blackTopPixels > 20)
         assertEquals("Distant lower stroke outside 100% top view should not appear in preview", 0, redBottomPixels)
     }
+
+    @Test
+    fun `text notes save strictly as txt files and never create slate files`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+
+        val note = repo.createNewSlate(defaultTitle = "", mode = com.savindu.slate.model.SlateMode.NOTE)
+        val txtFile = repo.getNoteTxtFile(note.id)
+        val binaryFile = repo.getSlateBinaryFile(note.id)
+
+        assertTrue("New text note should create a .txt file", txtFile.exists() && txtFile.name == "note_${note.id}.txt")
+        assertFalse("New text note must NOT create a .slate file", binaryFile.exists())
+
+        val body = "Shopping list\n- Coffee\n- Matcha"
+        val saved = repo.saveSlate(
+            note.copy(noteText = body, noteUpdatedAt = System.currentTimeMillis()),
+            isDarkCanvas = false
+        )
+        assertEquals(body, txtFile.readText(Charsets.UTF_8))
+        assertFalse("Saving text note must NOT create a .slate file", binaryFile.exists())
+
+        // Changing color and backup flag keeps note stored only as .txt
+        repo.setNoteCardColor(saved.id, 0xFFDCE775L)
+        repo.setSlateBackupEnabled(saved.id, false)
+        assertFalse("Updating note color/backup must NOT create a .slate file", binaryFile.exists())
+
+        val freshRepo = SlateRepository(app)
+        val reloaded = freshRepo.loadSlate(saved.id)
+        assertNotNull(reloaded)
+        assertEquals(body, reloaded!!.noteText)
+        assertEquals(0xFFDCE775L, reloaded.noteColorArgb)
+        assertFalse(reloaded.backupEnabled)
+
+        freshRepo.deleteSlate(saved.id)
+        assertFalse("Deleting text note should delete its .txt file", txtFile.exists())
+        assertFalse(binaryFile.exists())
+    }
 }
 
 
