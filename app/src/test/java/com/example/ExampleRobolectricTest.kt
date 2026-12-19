@@ -903,31 +903,40 @@ class ExampleRobolectricTest {
         assertEquals(1, importedDoc.shapes.size)
         assertTrue(repo.getImageFile(imgFileName).exists())
 
-        // 3. Multi-page A4 PDF export (Share Option 2: 595 x 842 pt pages)
+        // 3. Single-page vector PDF export for drawing boards (while A4 rect helper remains for legacy checks)
         val pageRects = com.savindu.slate.data.SlateExportManager.computeA4PageWorldRects(doc)
-        assertTrue("Tall vertical note should paginate into >= 2 A4 pages", pageRects.size >= 2)
+        assertTrue("Tall vertical note should paginate into >= 2 A4 rects", pageRects.size >= 2)
         val firstRatio = pageRects.first().height / pageRects.first().width
         val expectedA4Ratio = com.savindu.slate.data.SlateExportManager.A4_HEIGHT_PT.toFloat() /
             com.savindu.slate.data.SlateExportManager.A4_WIDTH_PT.toFloat()
         assertEquals(expectedA4Ratio, firstRatio, 0.02f)
 
-        val pdfOut = java.io.File(context.cacheDir, "test_a4_export.pdf")
-        val pageCount = com.savindu.slate.data.SlateExportManager.renderDocumentToA4PdfFile(
+        val pdfOut = java.io.File(context.cacheDir, "test_board_single_page.pdf")
+        val progressEvents = mutableListOf<com.savindu.slate.data.SlateExportManager.PdfExportProgress>()
+        val pageCount = com.savindu.slate.data.SlateExportManager.renderBoardToSinglePagePdfFile(
             context = context,
             document = doc,
-            imageLookup = { name -> repo.getImageBitmapSync(name) },
+            imageFileLookup = { name -> repo.getImageFile(name).takeIf { it.exists() } },
             isDarkCanvas = false,
             solidBackgroundArgb = 0xFFF7F8FA.toInt(),
-            outFile = pdfOut
+            imageQuality = com.savindu.slate.data.SlateExportManager.PdfImageQuality.HIGH_180,
+            outFile = pdfOut,
+            onProgress = { progressEvents.add(it) }
         )
-        assertTrue(pageCount >= 2)
+        assertEquals("Drawing boards must export as exactly 1 PDF page", 1, pageCount)
         assertTrue(pdfOut.exists() && pdfOut.length() > 256L)
-        val pdfHeader = pdfOut.inputStream().use { inp ->
-            val buf = ByteArray(5)
-            inp.read(buf)
-            String(buf, Charsets.US_ASCII)
-        }
+        val pdfBytes = pdfOut.readBytes()
+        val pdfHeader = String(pdfBytes, 0, 5, Charsets.US_ASCII)
         assertEquals("%PDF-", pdfHeader)
+        val pdfAscii = String(pdfBytes, Charsets.ISO_8859_1)
+        assertTrue("Single-page PDF catalog must have /Count 1", pdfAscii.contains("/Count 1"))
+        assertTrue(
+            "Progress callbacks should report measuring, images, drawing, and writing",
+            progressEvents.any { it.stage == com.savindu.slate.data.SlateExportManager.PdfExportStage.MEASURING } &&
+                progressEvents.any { it.stage == com.savindu.slate.data.SlateExportManager.PdfExportStage.PREPARING_IMAGES } &&
+                progressEvents.any { it.stage == com.savindu.slate.data.SlateExportManager.PdfExportStage.DRAWING } &&
+                progressEvents.any { it.stage == com.savindu.slate.data.SlateExportManager.PdfExportStage.WRITING && it.fraction >= 1f }
+        )
         pdfOut.delete()
 
         // 4. Share link URL parsing & external shared sync metadata persistence (Share Option 3)
@@ -1369,7 +1378,7 @@ class ExampleRobolectricTest {
         )
         repo.saveSlate(doc.copy(strokes = listOf(strokePage1, strokePage2)), isDarkCanvas = false)
 
-        // Export PDF
+        // Export PDF for drawing board -> strictly 1 page even when strokes span tall vertical space
         val pdfFile = java.io.File(app.cacheDir, "test_export.pdf")
         val pageCount = com.savindu.slate.data.SlateExportManager.renderDocumentToA4PdfFile(
             context = app,
@@ -1379,8 +1388,129 @@ class ExampleRobolectricTest {
             solidBackgroundArgb = android.graphics.Color.WHITE,
             outFile = pdfFile
         )
-        assertTrue("Multi-chunk document should export at least 1 page", pageCount >= 1)
+        assertEquals("Drawing board PDF export should be 1 page", 1, pageCount)
         assertTrue("Exported PDF file should be non-empty", pdfFile.exists() && pdfFile.length() > 0L)
+        val pdfAscii = String(pdfFile.readBytes(), Charsets.ISO_8859_1)
+        assertTrue("Drawing board PDF should contain /Count 1", pdfAscii.contains("/Count 1"))
+        pdfFile.delete()
+    }
+
+    @Test
+    fun `single page pdf layout adds 24px margin caps at 14400pt and downscales images`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+
+        // 1. Standard board bounding box + 24px margin -> PDF points
+        val normalDoc = SlateDocument(
+            id = "normal_board",
+            title = "Normal Board",
+            updatedAt = 1L,
+            strokes = listOf(
+                StrokeItem(
+                    id = "s1",
+                    tool = ToolType.PEN,
+                    penType = com.savindu.slate.model.PenType.FOUNTAIN_PEN,
+                    colorArgb = 0xFF181C24L,
+                    size = 4f,
+                    opacity = 1f,
+                    points = listOf(
+                        StrokePoint(100f, 120f, pressure = 0.4f),
+                        StrokePoint(500f, 620f, pressure = 1.0f)
+                    )
+                )
+            ),
+            texts = listOf(
+                com.savindu.slate.model.TextBoxItem(
+                    id = "t1",
+                    text = "Line one\nLine two with StaticLayout",
+                    x = 120f,
+                    y = 140f,
+                    fontSize = 18f
+                )
+            )
+        )
+        val normalLayout = com.savindu.slate.data.SlateExportManager.computeSinglePagePdfLayout(
+            document = normalDoc,
+            marginPx = 24f,
+            baseDpi = 160f,
+            maxSidePt = 14_400f
+        )
+        val raw = normalDoc.contentBounds()!!
+        assertEquals(raw.left - 24f, normalLayout.worldBounds.left, 0.01f)
+        assertEquals(raw.top - 24f, normalLayout.worldBounds.top, 0.01f)
+        assertEquals(raw.right + 24f, normalLayout.worldBounds.right, 0.01f)
+        assertEquals(raw.bottom + 24f, normalLayout.worldBounds.bottom, 0.01f)
+        assertFalse(normalLayout.wasScaledDown)
+        assertEquals(normalLayout.rawWidthPt, normalLayout.pageWidthPt.toFloat(), 1f)
+
+        // 2. Oversized board exceeding 14,400 pt scales uniformly down preserving aspect ratio
+        val hugeDoc = SlateDocument(
+            id = "huge_board",
+            title = "Huge Board",
+            updatedAt = 1L,
+            strokes = listOf(
+                StrokeItem(
+                    id = "s_huge",
+                    tool = ToolType.PEN,
+                    colorArgb = 0xFF181C24L,
+                    size = 4f,
+                    opacity = 1f,
+                    points = listOf(StrokePoint(0f, 0f), StrokePoint(40_000f, 20_000f))
+                )
+            )
+        )
+        val hugeLayout = com.savindu.slate.data.SlateExportManager.computeSinglePagePdfLayout(
+            document = hugeDoc,
+            marginPx = 24f,
+            baseDpi = 160f,
+            maxSidePt = 14_400f
+        )
+        assertTrue("Oversized board should scale down", hugeLayout.wasScaledDown)
+        assertTrue("Max PDF side must be <= 14,400 pt", maxOf(hugeLayout.pageWidthPt, hugeLayout.pageHeightPt) <= 14_400)
+        assertEquals(14_400, hugeLayout.pageWidthPt)
+        val expectedRatio = hugeLayout.worldBounds.height / hugeLayout.worldBounds.width
+        val actualRatio = hugeLayout.pageHeightPt.toFloat() / hugeLayout.pageWidthPt.toFloat()
+        assertEquals("Uniform scaling must preserve aspect ratio", expectedRatio, actualRatio, 0.01f)
+
+        // 3. Image decode downscaling at 120 DPI vs 180 DPI vs Original (never upscales)
+        val largeImgFile = java.io.File(app.cacheDir, "pdf_quality_test.png")
+        val srcBmp = android.graphics.Bitmap.createBitmap(1000, 600, android.graphics.Bitmap.Config.ARGB_8888)
+        srcBmp.eraseColor(android.graphics.Color.BLUE)
+        java.io.FileOutputStream(largeImgFile).use { fos ->
+            srcBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos)
+        }
+        srcBmp.recycle()
+
+        val bmp120 = com.savindu.slate.data.SlateExportManager.decodeAndScaleImageForPdf(
+            file = largeImgFile,
+            targetWidthPx = 200,
+            targetHeightPx = 120,
+            quality = com.savindu.slate.data.SlateExportManager.PdfImageQuality.STANDARD_120
+        )
+        val bmp180 = com.savindu.slate.data.SlateExportManager.decodeAndScaleImageForPdf(
+            file = largeImgFile,
+            targetWidthPx = 300,
+            targetHeightPx = 180,
+            quality = com.savindu.slate.data.SlateExportManager.PdfImageQuality.HIGH_180
+        )
+        val bmpOrig = com.savindu.slate.data.SlateExportManager.decodeAndScaleImageForPdf(
+            file = largeImgFile,
+            targetWidthPx = 200,
+            targetHeightPx = 120,
+            quality = com.savindu.slate.data.SlateExportManager.PdfImageQuality.ORIGINAL
+        )
+        assertNotNull(bmp120)
+        assertNotNull(bmp180)
+        assertNotNull(bmpOrig)
+        assertEquals(200, bmp120!!.width)
+        assertEquals(120, bmp120.height)
+        assertEquals(300, bmp180!!.width)
+        assertEquals(180, bmp180.height)
+        assertEquals(1000, bmpOrig!!.width)
+        assertEquals(600, bmpOrig.height)
+        bmp120.recycle()
+        bmp180.recycle()
+        bmpOrig.recycle()
+        largeImgFile.delete()
     }
 
     @Test

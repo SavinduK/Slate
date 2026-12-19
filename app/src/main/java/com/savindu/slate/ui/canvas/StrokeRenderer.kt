@@ -523,7 +523,8 @@ object StrokeRenderer {
         canvas: AndroidCanvas,
         stroke: StrokeItem,
         isDarkCanvas: Boolean,
-        paint: AndroidPaint
+        paint: AndroidPaint,
+        solidEraserColorArgb: Int? = null
     ) {
         if (stroke.points.isEmpty()) return
         paint.reset()
@@ -532,13 +533,20 @@ object StrokeRenderer {
 
         when (stroke.tool) {
             ToolType.ERASER -> {
-                paint.color = android.graphics.Color.TRANSPARENT
                 paint.strokeWidth = stroke.size
                 paint.strokeCap = AndroidPaint.Cap.ROUND
                 paint.strokeJoin = AndroidPaint.Join.ROUND
-                paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-                canvas.drawPath(buildAndroidPath(stroke.points), paint)
-                paint.xfermode = null
+                if (solidEraserColorArgb != null) {
+                    // Vector PDF pages have no transparent offscreen layer; paint eraser with paper color
+                    paint.color = solidEraserColorArgb
+                    paint.xfermode = null
+                    canvas.drawPath(buildAndroidPath(stroke.points), paint)
+                } else {
+                    paint.color = android.graphics.Color.TRANSPARENT
+                    paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                    canvas.drawPath(buildAndroidPath(stroke.points), paint)
+                    paint.xfermode = null
+                }
             }
             ToolType.HIGHLIGHTER -> {
                 val raw = stroke.colorArgb.toInt()

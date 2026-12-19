@@ -2049,13 +2049,79 @@ class SlateRepository(private val context: Context) {
         }
 
     /**
-     * Exports [document] as a multi-page ISO A4 PDF (`595 x 842` pt) to `cacheDir/exports/<Title>.pdf`
-     * and returns a shareable [FileProvider] Uri.
+     * Exports a drawing board ([SlateMode.CANVAS]) as a one-page vector PDF to
+     * `cacheDir/exports/<Title>.pdf` using one-by-one image decoding at [imageQuality],
+     * and returns the shareable [FileProvider] Uri paired with the suggested file name.
+     */
+    suspend fun exportBoardSinglePagePdfToShareUri(
+        document: SlateDocument,
+        isDarkCanvas: Boolean,
+        solidBackgroundArgb: Int,
+        imageQuality: SlateExportManager.PdfImageQuality = SlateExportManager.PdfImageQuality.HIGH_180,
+        onProgress: ((SlateExportManager.PdfExportProgress) -> Unit)? = null
+    ): Pair<Uri, String>? = withContext(Dispatchers.IO) {
+        try {
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            exportDir.listFiles()?.forEach { it.delete() }
+            val safeStem = SlateExportManager.sanitizeExportFileStem(document.title, "slate_board")
+            val fileName = "$safeStem.pdf"
+            val outFile = File(exportDir, fileName)
+            SlateExportManager.renderBoardToSinglePagePdfFile(
+                context = context,
+                document = document,
+                imageFileLookup = { name -> File(imagesDir, name).takeIf { it.exists() } },
+                isDarkCanvas = isDarkCanvas,
+                solidBackgroundArgb = solidBackgroundArgb,
+                imageQuality = imageQuality,
+                outFile = outFile,
+                onProgress = onProgress
+            )
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                outFile
+            )
+            uri to fileName
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Copies a cached exported PDF at [sourceUri] into a user-selected [destUri]
+     * from `ActivityResultContracts.CreateDocument("application/pdf")`.
+     */
+    suspend fun copyExportedPdfToUri(sourceUri: Uri, destUri: Uri): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                val input = context.contentResolver.openInputStream(sourceUri) ?: return@withContext false
+                val output = context.contentResolver.openOutputStream(destUri) ?: run {
+                    input.close()
+                    return@withContext false
+                }
+                input.use { src ->
+                    output.use { dst ->
+                        src.copyTo(dst)
+                        dst.flush()
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+    /**
+     * Exports [document] to `cacheDir/exports/<Title>.pdf` and returns a shareable [FileProvider] Uri.
+     * Text notes (`SlateMode.NOTE`) keep multi-page ISO A4 PDF (`595 x 842` pt);
+     * drawing slates (`SlateMode.CANVAS`) export as a one-page vector PDF.
      */
     suspend fun exportPdfA4ToShareUri(
         document: SlateDocument,
         isDarkCanvas: Boolean,
-        solidBackgroundArgb: Int
+        solidBackgroundArgb: Int,
+        imageQuality: SlateExportManager.PdfImageQuality = SlateExportManager.PdfImageQuality.HIGH_180,
+        onProgress: ((SlateExportManager.PdfExportProgress) -> Unit)? = null
     ): Uri? = withContext(Dispatchers.IO) {
         try {
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
@@ -2073,7 +2139,14 @@ class SlateRepository(private val context: Context) {
                 imageLookup = { getImageBitmapSync(it) },
                 isDarkCanvas = isDarkCanvas,
                 solidBackgroundArgb = solidBackgroundArgb,
-                outFile = outFile
+                outFile = outFile,
+                imageFileLookup = if (document.mode != SlateMode.NOTE) {
+                    { name -> File(imagesDir, name).takeIf { it.exists() } }
+                } else {
+                    null
+                },
+                imageQuality = imageQuality,
+                onProgress = onProgress
             )
             FileProvider.getUriForFile(
                 context,

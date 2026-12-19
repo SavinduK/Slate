@@ -79,7 +79,11 @@ class NotesUiRobolectricTest {
             composeRule.onAllNodesWithTag("share_original_slate_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodesWithTag("share_image_png_button", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("pdf_quality_120_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("pdf_quality_180_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("pdf_quality_original_button").assertIsDisplayed()
         composeRule.onNodeWithTag("share_pdf_a4_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("save_pdf_button").assertIsDisplayed()
         composeRule.onNodeWithTag("share_drive_link_button").assertIsDisplayed()
 
         composeRule.onNodeWithTag("board_back_button").performClick()

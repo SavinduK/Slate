@@ -2,6 +2,7 @@ package com.savindu.slate.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint as AndroidPaint
@@ -9,6 +10,10 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.os.Build
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.compose.ui.geometry.Rect
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
@@ -25,12 +30,17 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Handles multi-format export & import for Slate:
  * 1. Original `.slate` binary format (with backward-compatible `SAST` embedded image trailer).
- * 2. Multi-page ISO A4 PDF (`595 x 842` pt) with vector page templates, shapes, text, and high-DPI strokes.
- * 3. Google Drive shared file link parsing (`https://drive.google.com/file/d/<fileId>/...`).
+ * 2. One-page vector PDF for drawing boards (`SlateMode.CANVAS`) with `14,400 pt` safety cap,
+ *    one-by-one image downscaling/recycling (`120 DPI`, `180 DPI`, `Original`), vector strokes,
+ *    and `StaticLayout` text boxes.
+ * 3. Multi-page ISO A4 PDF (`595 x 842` pt) for text notes (`SlateMode.NOTE`).
+ * 4. Google Drive shared file link parsing (`https://drive.google.com/file/d/<fileId>/...`).
  */
 object SlateExportManager {
 
@@ -38,16 +48,44 @@ object SlateExportManager {
     const val A4_HEIGHT_PT = 842
     private const val A4_ASPECT_H_OVER_W = 842f / 595f
     private const val DEFAULT_A4_WORLD_WIDTH = 792f
-    private const val PAGE_MARGIN_WORLD = 36f
     private const val MAX_PDF_PAGES = 50
 
-    // 2x A4 resolution (144 DPI) transparent stroke layer so Area Eraser (CLEAR) & Highlighter blends
-    // render with 100% accuracy in every PDF viewer without black boxes.
-    private const val PDF_STROKE_BITMAP_W = 1190
-    private const val PDF_STROKE_BITMAP_H = 1684
+    const val SINGLE_PAGE_MARGIN_WORLD_PX = 24f
+    const val MAX_PDF_PAGE_SIDE_PT = 14_400f
+    private const val FALLBACK_RASTER_MAX_SIDE_PX = 2048
 
     private const val ASSET_TRAILER_MAGIC = 0x53415354 // "SAST"
     private const val ASSET_TRAILER_VERSION = 1
+
+    enum class PdfImageQuality(val dpi: Int?) {
+        STANDARD_120(120),
+        HIGH_180(180),
+        ORIGINAL(null)
+    }
+
+    enum class PdfExportStage {
+        MEASURING,
+        PREPARING_IMAGES,
+        DRAWING,
+        WRITING
+    }
+
+    data class PdfExportProgress(
+        val stage: PdfExportStage,
+        val fraction: Float,
+        val currentItem: Int = 0,
+        val totalItems: Int = 0
+    )
+
+    data class SinglePagePdfLayout(
+        val worldBounds: Rect,
+        val pageWidthPt: Int,
+        val pageHeightPt: Int,
+        val rawWidthPt: Float,
+        val rawHeightPt: Float,
+        val pxToPtScale: Float,
+        val wasScaledDown: Boolean
+    )
 
     data class DecodedSlateBundle(
         val document: SlateDocument,
@@ -216,7 +254,249 @@ object SlateExportManager {
     }
 
     /**
-     * Renders [document] into a multi-page ISO A4 PDF (`595 x 842` pt per page) at [outFile].
+     * Step 1 & 2: Measures all board content (strokes, shapes, non-blank text boxes, images),
+     * adds [marginPx] (default 24 px) on all four sides, converts world pixels to PDF points
+     * (`1/72 in`), and scales uniformly down if either side exceeds [maxSidePt] (`14,400 pt`).
+     */
+    fun computeSinglePagePdfLayout(
+        document: SlateDocument,
+        marginPx: Float = SINGLE_PAGE_MARGIN_WORLD_PX,
+        baseDpi: Float = 160f,
+        maxSidePt: Float = MAX_PDF_PAGE_SIDE_PT
+    ): SinglePagePdfLayout {
+        val safeMargin = marginPx.coerceAtLeast(0f)
+        val rawBounds = document.contentBounds()
+            ?: Rect(0f, 0f, DEFAULT_A4_WORLD_WIDTH, DEFAULT_A4_WORLD_WIDTH * A4_ASPECT_H_OVER_W)
+        val worldBounds = Rect(
+            left = rawBounds.left - safeMargin,
+            top = rawBounds.top - safeMargin,
+            right = rawBounds.right + safeMargin,
+            bottom = rawBounds.bottom + safeMargin
+        )
+        val worldW = worldBounds.width.coerceAtLeast(1f)
+        val worldH = worldBounds.height.coerceAtLeast(1f)
+
+        val effectiveDpi = if (baseDpi.isFinite() && baseDpi >= 72f) baseDpi else 160f
+        val basePxToPt = 72f / effectiveDpi
+        val rawWidthPt = worldW * basePxToPt
+        val rawHeightPt = worldH * basePxToPt
+
+        val maxRawSide = max(rawWidthPt, rawHeightPt)
+        val safeMaxPt = maxSidePt.coerceAtLeast(1f)
+        val uniformScale = if (maxRawSide > safeMaxPt) safeMaxPt / maxRawSide else 1f
+        val pxToPtScale = basePxToPt * uniformScale
+
+        val pageWidthPt = (worldW * pxToPtScale).roundToInt().coerceIn(1, safeMaxPt.roundToInt())
+        val pageHeightPt = (worldH * pxToPtScale).roundToInt().coerceIn(1, safeMaxPt.roundToInt())
+
+        return SinglePagePdfLayout(
+            worldBounds = worldBounds,
+            pageWidthPt = pageWidthPt,
+            pageHeightPt = pageHeightPt,
+            rawWidthPt = rawWidthPt,
+            rawHeightPt = rawHeightPt,
+            pxToPtScale = pxToPtScale,
+            wasScaledDown = maxRawSide > safeMaxPt
+        )
+    }
+
+    /**
+     * Computes the largest power-of-two `inSampleSize` so decoded dimensions stay >= target size.
+     */
+    internal fun computeInSampleSize(
+        srcWidth: Int,
+        srcHeight: Int,
+        reqWidth: Int,
+        reqHeight: Int
+    ): Int {
+        if (srcWidth <= 0 || srcHeight <= 0 || reqWidth <= 0 || reqHeight <= 0) return 1
+        var inSampleSize = 1
+        if (srcHeight > reqHeight || srcWidth > reqWidth) {
+            val halfHeight = srcHeight / 2
+            val halfWidth = srcWidth / 2
+            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize.coerceAtLeast(1)
+    }
+
+    /**
+     * Step 3: Decodes one image file downscaled to its target PDF display resolution using
+     * `inSampleSize` followed by a resize (never upscaling past original dimensions).
+     * Caller MUST call `recycle()` on the returned bitmap immediately after drawing it.
+     */
+    internal fun decodeAndScaleImageForPdf(
+        file: File,
+        targetWidthPx: Int,
+        targetHeightPx: Int,
+        quality: PdfImageQuality
+    ): Bitmap? {
+        if (!file.exists() || !file.isFile) return null
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            val dpi = quality.dpi
+            val finalW = if (dpi == null) srcW else targetWidthPx.coerceIn(1, srcW)
+            val finalH = if (dpi == null) srcH else targetHeightPx.coerceIn(1, srcH)
+
+            val sampleSize = if (dpi == null) {
+                1
+            } else {
+                computeInSampleSize(srcW, srcH, finalW, finalH)
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+            if (dpi == null || (decoded.width <= finalW && decoded.height <= finalH)) {
+                return decoded
+            }
+            val resized = Bitmap.createScaledBitmap(decoded, finalW, finalH, true)
+            if (resized !== decoded) {
+                decoded.recycle()
+            }
+            resized
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Exports a drawing board ([SlateMode.CANVAS]) as a single-page vector PDF using the 6-step
+     * pipeline: measure + 24px margin, pt sizing capped at `14,400 pt`, one-by-one image decode &
+     * recycle at [imageQuality], vector z-order drawing (template, images, shapes, vector strokes,
+     * `StaticLayout` text boxes), and writing [outFile] with progress reporting.
+     *
+     * Returns the number of pages written (always `1`).
+     */
+    fun renderBoardToSinglePagePdfFile(
+        context: Context,
+        document: SlateDocument,
+        imageFileLookup: (String) -> File?,
+        isDarkCanvas: Boolean,
+        solidBackgroundArgb: Int,
+        imageQuality: PdfImageQuality = PdfImageQuality.HIGH_180,
+        outFile: File,
+        onProgress: ((PdfExportProgress) -> Unit)? = null
+    ): Int {
+        val typeface: Typeface? = try {
+            ResourcesCompat.getFont(context, R.font.outfit)
+        } catch (_: Exception) {
+            null
+        }
+
+        // Step 1 & 2: Measure board (+ 24 px margin) and pick PDF page size (<= 14,400 pt)
+        onProgress?.invoke(PdfExportProgress(PdfExportStage.MEASURING, 0.08f))
+        val displayDpi = context.resources.displayMetrics.densityDpi.toFloat().let {
+            if (it >= 72f) it else 160f
+        }
+        val layout = computeSinglePagePdfLayout(
+            document = document,
+            marginPx = SINGLE_PAGE_MARGIN_WORLD_PX,
+            baseDpi = displayDpi,
+            maxSidePt = MAX_PDF_PAGE_SIDE_PT
+        )
+
+        val imgPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+        val shapePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+        val textPaint = TextPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            if (typeface != null) this.typeface = typeface
+        }
+        val strokePaint = AndroidPaint()
+
+        // Step 4: Create PdfDocument with one page of that exact size
+        var useSoftwarePdfWriter = false
+        val pdfDocument = PdfDocument()
+        try {
+            val pageInfo = PdfDocument.PageInfo.Builder(
+                layout.pageWidthPt,
+                layout.pageHeightPt,
+                1
+            ).create()
+            val page = try {
+                pdfDocument.startPage(pageInfo)
+            } catch (_: IllegalStateException) {
+                useSoftwarePdfWriter = true
+                null
+            }
+
+            if (page != null) {
+                drawSinglePageBoardContent(
+                    canvas = page.canvas,
+                    scaleToCanvas = layout.pxToPtScale,
+                    layout = layout,
+                    document = document,
+                    imageFileLookup = imageFileLookup,
+                    imageQuality = imageQuality,
+                    isDarkCanvas = isDarkCanvas,
+                    solidBackgroundArgb = solidBackgroundArgb,
+                    imgPaint = imgPaint,
+                    shapePaint = shapePaint,
+                    textPaint = textPaint,
+                    strokePaint = strokePaint,
+                    onProgress = onProgress
+                )
+                onProgress?.invoke(PdfExportProgress(PdfExportStage.WRITING, 0.90f))
+                pdfDocument.finishPage(page)
+
+                // Step 5: Write file to cache directory
+                outFile.parentFile?.mkdirs()
+                FileOutputStream(outFile).use { fos ->
+                    pdfDocument.writeTo(fos)
+                }
+                onProgress?.invoke(PdfExportProgress(PdfExportStage.WRITING, 1f))
+                return 1
+            }
+        } finally {
+            try {
+                pdfDocument.close()
+            } catch (_: Exception) {
+            }
+        }
+
+        // Pure-Kotlin single-page PDF-1.4 fallback for headless JVM/Robolectric without native Skia JNI
+        if (useSoftwarePdfWriter) {
+            onProgress?.invoke(PdfExportProgress(PdfExportStage.WRITING, 0.90f))
+            writeSinglePagePdfFallback(
+                pageWidthPt = layout.pageWidthPt,
+                pageHeightPt = layout.pageHeightPt,
+                outFile = outFile
+            ) { pageCanvas, rasterScale ->
+                drawSinglePageBoardContent(
+                    canvas = pageCanvas,
+                    scaleToCanvas = layout.pxToPtScale * rasterScale,
+                    layout = layout,
+                    document = document,
+                    imageFileLookup = imageFileLookup,
+                    imageQuality = imageQuality,
+                    isDarkCanvas = isDarkCanvas,
+                    solidBackgroundArgb = solidBackgroundArgb,
+                    imgPaint = imgPaint,
+                    shapePaint = shapePaint,
+                    textPaint = textPaint,
+                    strokePaint = strokePaint,
+                    onProgress = onProgress
+                )
+            }
+            onProgress?.invoke(PdfExportProgress(PdfExportStage.WRITING, 1f))
+        }
+        return 1
+    }
+
+    /**
+     * Renders [document] to PDF at [outFile].
+     * - Text notes (`SlateMode.NOTE`) keep multi-page ISO A4 PDF (`595 x 842` pt per page).
+     * - Drawing slates (`SlateMode.CANVAS`) export as a **one-page** vector PDF.
+     *
      * Returns the number of pages written (always >= 1).
      */
     fun renderDocumentToA4PdfFile(
@@ -225,117 +505,150 @@ object SlateExportManager {
         imageLookup: (String) -> Bitmap?,
         isDarkCanvas: Boolean,
         solidBackgroundArgb: Int,
-        outFile: File
+        outFile: File,
+        imageFileLookup: ((String) -> File?)? = null,
+        imageQuality: PdfImageQuality = PdfImageQuality.HIGH_180,
+        onProgress: ((PdfExportProgress) -> Unit)? = null
+    ): Int {
+        if (document.mode != SlateMode.NOTE) {
+            if (imageFileLookup != null) {
+                return renderBoardToSinglePagePdfFile(
+                    context = context,
+                    document = document,
+                    imageFileLookup = imageFileLookup,
+                    isDarkCanvas = isDarkCanvas,
+                    solidBackgroundArgb = solidBackgroundArgb,
+                    imageQuality = imageQuality,
+                    outFile = outFile,
+                    onProgress = onProgress
+                )
+            }
+            return renderBoardToSinglePagePdfFileWithBitmapLookup(
+                context = context,
+                document = document,
+                imageLookup = imageLookup,
+                isDarkCanvas = isDarkCanvas,
+                solidBackgroundArgb = solidBackgroundArgb,
+                imageQuality = imageQuality,
+                outFile = outFile,
+                onProgress = onProgress
+            )
+        }
+
+        val typeface: Typeface? = try {
+            ResourcesCompat.getFont(context, R.font.outfit)
+        } catch (_: Exception) {
+            null
+        }
+        return renderTextNoteToA4PdfFile(
+            typeface = typeface,
+            document = document,
+            isDarkCanvas = isDarkCanvas,
+            solidBackgroundArgb = solidBackgroundArgb,
+            outFile = outFile
+        )
+    }
+
+    private fun renderBoardToSinglePagePdfFileWithBitmapLookup(
+        context: Context,
+        document: SlateDocument,
+        imageLookup: (String) -> Bitmap?,
+        isDarkCanvas: Boolean,
+        solidBackgroundArgb: Int,
+        imageQuality: PdfImageQuality,
+        outFile: File,
+        onProgress: ((PdfExportProgress) -> Unit)?
     ): Int {
         val typeface: Typeface? = try {
             ResourcesCompat.getFont(context, R.font.outfit)
         } catch (_: Exception) {
             null
         }
-
-        if (document.mode == SlateMode.NOTE) {
-            return renderTextNoteToA4PdfFile(
-                typeface = typeface,
-                document = document,
-                isDarkCanvas = isDarkCanvas,
-                solidBackgroundArgb = solidBackgroundArgb,
-                outFile = outFile
-            )
+        onProgress?.invoke(PdfExportProgress(PdfExportStage.MEASURING, 0.08f))
+        val displayDpi = context.resources.displayMetrics.densityDpi.toFloat().let {
+            if (it >= 72f) it else 160f
         }
-
-        val pageRects = computeA4PageWorldRects(document)
+        val layout = computeSinglePagePdfLayout(
+            document = document,
+            marginPx = SINGLE_PAGE_MARGIN_WORLD_PX,
+            baseDpi = displayDpi,
+            maxSidePt = MAX_PDF_PAGE_SIDE_PT
+        )
         val imgPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
         val shapePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
-        val textPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        val textPaint = TextPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
             if (typeface != null) this.typeface = typeface
         }
         val strokePaint = AndroidPaint()
 
-        var strokeBitmap: Bitmap? = if (document.strokes.isNotEmpty()) {
-            Bitmap.createBitmap(PDF_STROKE_BITMAP_W, PDF_STROKE_BITMAP_H, Bitmap.Config.ARGB_8888)
-        } else {
-            null
-        }
-        val strokeCanvas = strokeBitmap?.let { AndroidCanvas(it) }
-
         var useSoftwarePdfWriter = false
         val pdfDocument = PdfDocument()
         try {
-            for ((index, pageWorld) in pageRects.withIndex()) {
-                val pageInfo = PdfDocument.PageInfo.Builder(
-                    A4_WIDTH_PT,
-                    A4_HEIGHT_PT,
-                    index + 1
-                ).create()
-                val page = try {
-                    pdfDocument.startPage(pageInfo)
-                } catch (_: IllegalStateException) {
-                    // JVM / headless environments without native Skia PdfDocument JNI
-                    useSoftwarePdfWriter = true
-                    break
-                }
-                drawSingleA4PageContent(
+            val pageInfo = PdfDocument.PageInfo.Builder(layout.pageWidthPt, layout.pageHeightPt, 1).create()
+            val page = try {
+                pdfDocument.startPage(pageInfo)
+            } catch (_: IllegalStateException) {
+                useSoftwarePdfWriter = true
+                null
+            }
+            if (page != null) {
+                drawSinglePageBoardContent(
                     canvas = page.canvas,
-                    targetWidthUnits = A4_WIDTH_PT.toFloat(),
+                    scaleToCanvas = layout.pxToPtScale,
+                    layout = layout,
                     document = document,
-                    pageWorld = pageWorld,
-                    imageLookup = imageLookup,
+                    imageFileLookup = null,
+                    borrowedBitmapLookup = imageLookup,
+                    imageQuality = imageQuality,
                     isDarkCanvas = isDarkCanvas,
                     solidBackgroundArgb = solidBackgroundArgb,
                     imgPaint = imgPaint,
                     shapePaint = shapePaint,
                     textPaint = textPaint,
                     strokePaint = strokePaint,
-                    strokeBitmap = strokeBitmap,
-                    strokeCanvas = strokeCanvas
+                    onProgress = onProgress
                 )
+                onProgress?.invoke(PdfExportProgress(PdfExportStage.WRITING, 0.90f))
                 pdfDocument.finishPage(page)
-            }
-
-            if (!useSoftwarePdfWriter) {
-                FileOutputStream(outFile).use { fos ->
-                    pdfDocument.writeTo(fos)
-                }
-                return pageRects.size
+                outFile.parentFile?.mkdirs()
+                FileOutputStream(outFile).use { fos -> pdfDocument.writeTo(fos) }
+                onProgress?.invoke(PdfExportProgress(PdfExportStage.WRITING, 1f))
+                return 1
             }
         } finally {
             try {
                 pdfDocument.close()
             } catch (_: Exception) {
             }
-            if (!useSoftwarePdfWriter) {
-                strokeBitmap?.recycle()
-                strokeBitmap = null
-            }
         }
 
-        // Pure-Kotlin ISO A4 (`[0 0 595 842]`) PDF-1.4 fallback when native PdfDocument JNI is unavailable
-        try {
-            writeIsoA4PdfFallback(
-                pageRects = pageRects,
+        if (useSoftwarePdfWriter) {
+            onProgress?.invoke(PdfExportProgress(PdfExportStage.WRITING, 0.90f))
+            writeSinglePagePdfFallback(
+                pageWidthPt = layout.pageWidthPt,
+                pageHeightPt = layout.pageHeightPt,
                 outFile = outFile
-            ) { pageWorld, pageCanvas, pageWidthPx ->
-                drawSingleA4PageContent(
+            ) { pageCanvas, rasterScale ->
+                drawSinglePageBoardContent(
                     canvas = pageCanvas,
-                    targetWidthUnits = pageWidthPx.toFloat(),
+                    scaleToCanvas = layout.pxToPtScale * rasterScale,
+                    layout = layout,
                     document = document,
-                    pageWorld = pageWorld,
-                    imageLookup = imageLookup,
+                    imageFileLookup = null,
+                    borrowedBitmapLookup = imageLookup,
+                    imageQuality = imageQuality,
                     isDarkCanvas = isDarkCanvas,
                     solidBackgroundArgb = solidBackgroundArgb,
                     imgPaint = imgPaint,
                     shapePaint = shapePaint,
                     textPaint = textPaint,
                     strokePaint = strokePaint,
-                    strokeBitmap = strokeBitmap,
-                    strokeCanvas = strokeCanvas
+                    onProgress = onProgress
                 )
             }
-            return pageRects.size
-        } finally {
-            strokeBitmap?.recycle()
-            strokeBitmap = null
+            onProgress?.invoke(PdfExportProgress(PdfExportStage.WRITING, 1f))
         }
+        return 1
     }
 
     private data class PdfNoteLine(
@@ -468,6 +781,7 @@ object SlateExportManager {
                 pdfDocument.finishPage(page)
             }
             if (!useSoftware) {
+                outFile.parentFile?.mkdirs()
                 FileOutputStream(outFile).use { fos -> pdfDocument.writeTo(fos) }
                 return pages.size
             }
@@ -487,141 +801,211 @@ object SlateExportManager {
         return pages.size
     }
 
-    private fun drawSingleA4PageContent(
+    /**
+     * Draws all drawing-board layers onto a single PDF page canvas in strict z-order:
+     * 1. Page template (ruled, grid, dots, Cornell, two-column, checklist)
+     * 2. Images (decoded one at a time, downscaled to [imageQuality], drawn with transform, recycled immediately)
+     * 3. Geometric shapes (with embedded shape text)
+     * 4. Strokes as pure vector `Path`s (pressure-varying segments & ribbons)
+     * 5. Text boxes using `StaticLayout`
+     */
+    private fun drawSinglePageBoardContent(
         canvas: AndroidCanvas,
-        targetWidthUnits: Float,
+        scaleToCanvas: Float,
+        layout: SinglePagePdfLayout,
         document: SlateDocument,
-        pageWorld: Rect,
-        imageLookup: (String) -> Bitmap?,
+        imageFileLookup: ((String) -> File?)?,
+        borrowedBitmapLookup: ((String) -> Bitmap?)? = null,
+        imageQuality: PdfImageQuality,
         isDarkCanvas: Boolean,
         solidBackgroundArgb: Int,
         imgPaint: AndroidPaint,
         shapePaint: AndroidPaint,
-        textPaint: AndroidPaint,
+        textPaint: TextPaint,
         strokePaint: AndroidPaint,
-        strokeBitmap: Bitmap?,
-        strokeCanvas: AndroidCanvas?
+        onProgress: ((PdfExportProgress) -> Unit)?
     ) {
+        val worldBounds = layout.worldBounds
+
         // 0. Solid canvas paper background
         canvas.drawColor(solidBackgroundArgb)
 
-        val scaleToTarget = targetWidthUnits / pageWorld.width.coerceAtLeast(1f)
         canvas.save()
-        canvas.scale(scaleToTarget, scaleToTarget)
-        canvas.translate(-pageWorld.left, -pageWorld.top)
-        canvas.clipRect(pageWorld.left, pageWorld.top, pageWorld.right, pageWorld.bottom)
+        canvas.scale(scaleToCanvas, scaleToCanvas)
+        canvas.translate(-worldBounds.left, -worldBounds.top)
+        canvas.clipRect(worldBounds.left, worldBounds.top, worldBounds.right, worldBounds.bottom)
 
-        // 1. Vector Page Template (Normal Ruled, Square Grid, Dots, Cornell, Two-Column, Checklist)
+        // 1. Page template
         PageTemplateRenderer.drawAndroidPageTemplate(
             canvas = canvas,
             template = document.pageTemplate,
-            worldBounds = pageWorld,
+            worldBounds = worldBounds,
             isDarkCanvas = isDarkCanvas
         )
 
-        // 2. Placed Images overlapping this A4 page
-        for (img in document.images) {
-            if (!img.bounds().overlaps(pageWorld.inflate(64f))) continue
-            val bmp = imageLookup(img.fileName) ?: continue
-            canvas.save()
-            val cx = img.x + img.width / 2f
-            val cy = img.y + img.height / 2f
-            canvas.translate(cx, cy)
-            canvas.rotate(img.rotation)
-            canvas.scale(img.scale, img.scale)
-            val dst = RectF(
-                -img.width / 2f,
-                -img.height / 2f,
-                img.width / 2f,
-                img.height / 2f
+        // 2. Images: decode -> draw with saved pos/rotation/scale -> recycle one at a time
+        val totalImages = document.images.size
+        for ((idx, img) in document.images.withIndex()) {
+            val imageFrac = if (totalImages > 0) {
+                0.15f + (idx.toFloat() / totalImages.toFloat()) * 0.45f
+            } else {
+                0.55f
+            }
+            onProgress?.invoke(
+                PdfExportProgress(
+                    stage = PdfExportStage.PREPARING_IMAGES,
+                    fraction = imageFrac,
+                    currentItem = idx + 1,
+                    totalItems = totalImages
+                )
             )
-            canvas.drawBitmap(bmp, null, dst, imgPaint)
-            canvas.restore()
+
+            val shouldRecycle: Boolean
+            val bmp: Bitmap? = if (imageFileLookup != null) {
+                val file = imageFileLookup(img.fileName)
+                if (file != null) {
+                    val dispWPt = max(1f, img.width * img.scale * layout.pxToPtScale)
+                    val dispHPt = max(1f, img.height * img.scale * layout.pxToPtScale)
+                    val dpi = imageQuality.dpi
+                    val targetW = if (dpi != null) ((dispWPt / 72f) * dpi).roundToInt().coerceAtLeast(1) else Int.MAX_VALUE
+                    val targetH = if (dpi != null) ((dispHPt / 72f) * dpi).roundToInt().coerceAtLeast(1) else Int.MAX_VALUE
+                    shouldRecycle = true
+                    decodeAndScaleImageForPdf(file, targetW, targetH, imageQuality)
+                } else {
+                    shouldRecycle = false
+                    null
+                }
+            } else {
+                shouldRecycle = false
+                borrowedBitmapLookup?.invoke(img.fileName)
+            }
+
+            if (bmp != null) {
+                try {
+                    if (!bmp.isRecycled) {
+                        canvas.save()
+                        val cx = img.x + img.width / 2f
+                        val cy = img.y + img.height / 2f
+                        canvas.translate(cx, cy)
+                        canvas.rotate(img.rotation)
+                        canvas.scale(img.scale, img.scale)
+                        val dst = RectF(
+                            -img.width / 2f,
+                            -img.height / 2f,
+                            img.width / 2f,
+                            img.height / 2f
+                        )
+                        canvas.drawBitmap(bmp, null, dst, imgPaint)
+                        canvas.restore()
+                    }
+                } finally {
+                    if (shouldRecycle && !bmp.isRecycled) {
+                        bmp.recycle()
+                    }
+                }
+            }
         }
 
-        // 3. Vector Geometric Shapes + Centered Shape Text
+        // 3. Shapes
+        onProgress?.invoke(PdfExportProgress(PdfExportStage.DRAWING, 0.65f))
         for (shape in document.shapes) {
-            if (!shape.bounds().overlaps(pageWorld.inflate(24f))) continue
             StrokeRenderer.drawAndroidShapeWithText(canvas, shape, shapePaint, textPaint)
         }
 
-        // 4. High-DPI Isolated Stroke Layer (handles Area Eraser CLEAR & Highlighter cleanly)
-        val overlappingStrokes = document.strokes.filter { s ->
-            s.bounds().overlaps(pageWorld.inflate(s.size * 2f + 8f))
-        }
-        if (overlappingStrokes.isNotEmpty()) {
-            if (strokeBitmap != null && strokeCanvas != null) {
-                strokeBitmap.eraseColor(AndroidColor.TRANSPARENT)
-                val bmpScaleX = PDF_STROKE_BITMAP_W.toFloat() / pageWorld.width.coerceAtLeast(1f)
-                val bmpScaleY = PDF_STROKE_BITMAP_H.toFloat() / pageWorld.height.coerceAtLeast(1f)
-                strokeCanvas.save()
-                strokeCanvas.scale(bmpScaleX, bmpScaleY)
-                strokeCanvas.translate(-pageWorld.left, -pageWorld.top)
-                strokeCanvas.clipRect(pageWorld.left, pageWorld.top, pageWorld.right, pageWorld.bottom)
-                for (stroke in overlappingStrokes) {
-                    StrokeRenderer.drawAndroidStroke(strokeCanvas, stroke, isDarkCanvas, strokePaint)
-                }
-                strokeCanvas.restore()
-
-                val dstWorld = RectF(
-                    pageWorld.left,
-                    pageWorld.top,
-                    pageWorld.right,
-                    pageWorld.bottom
-                )
-                canvas.drawBitmap(strokeBitmap, null, dstWorld, imgPaint)
-            } else {
-                for (stroke in overlappingStrokes) {
-                    StrokeRenderer.drawAndroidStroke(canvas, stroke, isDarkCanvas, strokePaint)
-                }
-            }
+        // 4. Strokes as pure vector Path objects (pressure handled via variable-width segments/ribbons)
+        onProgress?.invoke(PdfExportProgress(PdfExportStage.DRAWING, 0.74f))
+        for (stroke in document.strokes) {
+            StrokeRenderer.drawAndroidStroke(
+                canvas = canvas,
+                stroke = stroke,
+                isDarkCanvas = isDarkCanvas,
+                paint = strokePaint,
+                solidEraserColorArgb = solidBackgroundArgb
+            )
         }
 
-        // 5. Crisp Vector Text Boxes
+        // 5. Text boxes rendered with StaticLayout
+        onProgress?.invoke(PdfExportProgress(PdfExportStage.DRAWING, 0.84f))
         textPaint.textAlign = AndroidPaint.Align.LEFT
         for (txt in document.texts) {
             if (txt.text.isBlank()) continue
-            if (!txt.approximateBounds().overlaps(pageWorld.inflate(120f))) continue
-            textPaint.color = txt.colorArgb.toInt()
-            textPaint.textSize = txt.fontSize * txt.scale
-            val lineHeight = textPaint.textSize * 1.32f
-            val lines = txt.text.split('\n')
-            var currY = txt.y + textPaint.textSize + 4f
-            for (line in lines) {
-                canvas.drawText(line, txt.x + 8f, currY, textPaint)
-                currY += lineHeight
-            }
+            drawStaticLayoutTextBox(
+                canvas = canvas,
+                text = txt.text,
+                x = txt.x + 8f,
+                y = txt.y + 4f,
+                textSizePx = (txt.fontSize * txt.scale).coerceAtLeast(1f),
+                colorArgb = txt.colorArgb.toInt(),
+                textPaint = textPaint
+            )
         }
 
         canvas.restore()
     }
 
-    /**
-     * Standards-compliant multi-page ISO A4 (`595 x 842` pt) PDF-1.4 writer used if native
-     * Skia `PdfDocument` JNI is unavailable.
-     */
-    private fun writeIsoA4PdfFallback(
-        pageRects: List<Rect>,
-        outFile: File,
-        renderPage: (pageWorld: Rect, canvas: AndroidCanvas, widthPx: Int) -> Unit
+    private fun drawStaticLayoutTextBox(
+        canvas: AndroidCanvas,
+        text: String,
+        x: Float,
+        y: Float,
+        textSizePx: Float,
+        colorArgb: Int,
+        textPaint: TextPaint
     ) {
-        val bmpW = A4_WIDTH_PT
-        val bmpH = A4_HEIGHT_PT
+        textPaint.color = colorArgb
+        textPaint.textSize = textSizePx
+        textPaint.textAlign = AndroidPaint.Align.LEFT
+        val maxLineW = text.split('\n')
+            .maxOfOrNull { line -> textPaint.measureText(line.ifEmpty { " " }) }
+            ?: textSizePx
+        val layoutWidth = max(16, ceil(maxLineW + 8f).toInt())
+
+        val staticLayout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            StaticLayout.Builder.obtain(text, 0, text.length, textPaint, layoutWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(0f, 1.18f)
+                .setIncludePad(false)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            StaticLayout(text, textPaint, layoutWidth, Layout.Alignment.ALIGN_NORMAL, 1.18f, 0f, false)
+        }
+        canvas.save()
+        canvas.translate(x, y)
+        staticLayout.draw(canvas)
+        canvas.restore()
+    }
+
+    /**
+     * Standards-compliant single-page PDF-1.4 writer with arbitrary `MediaBox [0 0 W H]` used if
+     * native Skia `PdfDocument` JNI is unavailable (e.g. headless Robolectric JVM tests).
+     */
+    private fun writeSinglePagePdfFallback(
+        pageWidthPt: Int,
+        pageHeightPt: Int,
+        outFile: File,
+        renderPage: (canvas: AndroidCanvas, rasterScale: Float) -> Unit
+    ) {
+        val safeW = pageWidthPt.coerceAtLeast(1)
+        val safeH = pageHeightPt.coerceAtLeast(1)
+        val maxPt = max(safeW, safeH).toFloat()
+        val rasterScale = if (maxPt > FALLBACK_RASTER_MAX_SIDE_PX) {
+            FALLBACK_RASTER_MAX_SIDE_PX.toFloat() / maxPt
+        } else {
+            1f
+        }
+        val bmpW = (safeW * rasterScale).roundToInt().coerceIn(1, FALLBACK_RASTER_MAX_SIDE_PX)
+        val bmpH = (safeH * rasterScale).roundToInt().coerceIn(1, FALLBACK_RASTER_MAX_SIDE_PX)
+
         val pageBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val pageCanvas = AndroidCanvas(pageBmp)
         val pixels = IntArray(bmpW * bmpH)
         val rgbBytes = ByteArray(bmpW * bmpH * 3)
 
-        // Object numbering:
-        // 1 = Catalog, 2 = Pages, then per page i (0..N-1):
-        //   3 + i*3 = Page object
-        //   4 + i*3 = Content stream
-        //   5 + i*3 = Image XObject (FlateDecode RGB)
-        val pageCount = pageRects.size
-        val totalObjects = 2 + pageCount * 3
+        val totalObjects = 5
         val offsets = LongArray(totalObjects + 1)
-
         try {
+            outFile.parentFile?.mkdirs()
             FileOutputStream(outFile).use { rawFos ->
                 var bytesWritten = 0L
                 fun writeAscii(str: String) {
@@ -635,12 +1019,108 @@ object SlateExportManager {
                 }
 
                 writeAscii("%PDF-1.4\n%\u00E2\u00E3\u00CF\u00D3\n")
-
-                // Obj 1: Catalog
                 offsets[1] = bytesWritten
                 writeAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
 
-                // Obj 2: Pages
+                offsets[2] = bytesWritten
+                writeAscii("2 0 obj\n<< /Type /Pages /Kids [ 3 0 R ] /Count 1 >>\nendobj\n")
+
+                pageBmp.eraseColor(AndroidColor.WHITE)
+                pageCanvas.drawColor(AndroidColor.WHITE, android.graphics.PorterDuff.Mode.SRC)
+                renderPage(pageCanvas, rasterScale)
+                pageBmp.getPixels(pixels, 0, bmpW, 0, 0, bmpW, bmpH)
+                var outIdx = 0
+                for (px in pixels) {
+                    rgbBytes[outIdx++] = ((px shr 16) and 0xFF).toByte()
+                    rgbBytes[outIdx++] = ((px shr 8) and 0xFF).toByte()
+                    rgbBytes[outIdx++] = (px and 0xFF).toByte()
+                }
+                val compressed = ByteArrayOutputStream().use { baos ->
+                    java.util.zip.DeflaterOutputStream(baos).use { def ->
+                        def.write(rgbBytes)
+                    }
+                    baos.toByteArray()
+                }
+
+                offsets[3] = bytesWritten
+                writeAscii(
+                    "3 0 obj\n" +
+                        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $safeW $safeH] " +
+                        "/Resources << /XObject << /Im0 5 0 R >> >> " +
+                        "/Contents 4 0 R >>\nendobj\n"
+                )
+
+                val contentCmd = "q $safeW 0 0 $safeH 0 0 cm /Im0 Do Q\n"
+                val contentBytes = contentCmd.toByteArray(Charsets.US_ASCII)
+                offsets[4] = bytesWritten
+                writeAscii("4 0 obj\n<< /Length ${contentBytes.size} >>\nstream\n")
+                writeRaw(contentBytes)
+                writeAscii("endstream\nendobj\n")
+
+                offsets[5] = bytesWritten
+                writeAscii(
+                    "5 0 obj\n" +
+                        "<< /Type /XObject /Subtype /Image /Width $bmpW /Height $bmpH " +
+                        "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode " +
+                        "/Length ${compressed.size} >>\nstream\n"
+                )
+                writeRaw(compressed)
+                writeAscii("\nendstream\nendobj\n")
+
+                val xrefOffset = bytesWritten
+                writeAscii("xref\n0 ${totalObjects + 1}\n")
+                writeAscii("0000000000 65535 f \n")
+                for (objId in 1..totalObjects) {
+                    writeAscii(String.format(java.util.Locale.US, "%010d 00000 n \n", offsets[objId]))
+                }
+                writeAscii(
+                    "trailer\n<< /Size ${totalObjects + 1} /Root 1 0 R >>\n" +
+                        "startxref\n$xrefOffset\n%%EOF\n"
+                )
+            }
+        } finally {
+            pageBmp.recycle()
+        }
+    }
+
+    /**
+     * Standards-compliant multi-page ISO A4 (`595 x 842` pt) PDF-1.4 writer used if native
+     * Skia `PdfDocument` JNI is unavailable (kept for multi-page text notes).
+     */
+    private fun writeIsoA4PdfFallback(
+        pageRects: List<Rect>,
+        outFile: File,
+        renderPage: (pageWorld: Rect, canvas: AndroidCanvas, widthPx: Int) -> Unit
+    ) {
+        val bmpW = A4_WIDTH_PT
+        val bmpH = A4_HEIGHT_PT
+        val pageBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val pageCanvas = AndroidCanvas(pageBmp)
+        val pixels = IntArray(bmpW * bmpH)
+        val rgbBytes = ByteArray(bmpW * bmpH * 3)
+
+        val pageCount = pageRects.size
+        val totalObjects = 2 + pageCount * 3
+        val offsets = LongArray(totalObjects + 1)
+
+        try {
+            outFile.parentFile?.mkdirs()
+            FileOutputStream(outFile).use { rawFos ->
+                var bytesWritten = 0L
+                fun writeAscii(str: String) {
+                    val b = str.toByteArray(Charsets.US_ASCII)
+                    rawFos.write(b)
+                    bytesWritten += b.size
+                }
+                fun writeRaw(b: ByteArray) {
+                    rawFos.write(b)
+                    bytesWritten += b.size
+                }
+
+                writeAscii("%PDF-1.4\n%\u00E2\u00E3\u00CF\u00D3\n")
+                offsets[1] = bytesWritten
+                writeAscii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
                 val kidsRefs = (0 until pageCount).joinToString(" ") { "${3 + it * 3} 0 R" }
                 offsets[2] = bytesWritten
                 writeAscii("2 0 obj\n<< /Type /Pages /Kids [ $kidsRefs ] /Count $pageCount >>\nendobj\n")
@@ -667,7 +1147,6 @@ object SlateExportManager {
                         baos.toByteArray()
                     }
 
-                    // Page object (`[0 0 595 842]` ISO A4 MediaBox)
                     offsets[pageObjId] = bytesWritten
                     writeAscii(
                         "$pageObjId 0 obj\n" +
@@ -676,7 +1155,6 @@ object SlateExportManager {
                             "/Contents $contentObjId 0 R >>\nendobj\n"
                     )
 
-                    // Content stream scaling XObject onto full A4 page
                     val contentCmd = "q $A4_WIDTH_PT 0 0 $A4_HEIGHT_PT 0 0 cm /Im0 Do Q\n"
                     val contentBytes = contentCmd.toByteArray(Charsets.US_ASCII)
                     offsets[contentObjId] = bytesWritten
@@ -684,7 +1162,6 @@ object SlateExportManager {
                     writeRaw(contentBytes)
                     writeAscii("endstream\nendobj\n")
 
-                    // Image XObject
                     offsets[imgObjId] = bytesWritten
                     writeAscii(
                         "$imgObjId 0 obj\n" +

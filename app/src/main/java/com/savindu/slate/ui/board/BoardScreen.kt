@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -55,6 +56,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -283,6 +285,26 @@ fun BoardScreen(
         if (uri != null) {
             val centerWorld = screenCenterToWorld(viewportSize, uiState.zoomScale, uiState.panOffset)
             viewModel.importImageUri(uri, centerWorld)
+        }
+    }
+
+    val pdfSavedMsg = stringResource(R.string.pdf_saved_notice)
+    val pdfSaveFailedMsg = stringResource(R.string.pdf_save_failed_notice)
+    var pendingSavePdfUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Zero-permission system file picker for saving exported single-page PDFs
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { destUri: Uri? ->
+        val srcUri = pendingSavePdfUri
+        pendingSavePdfUri = null
+        if (srcUri != null && destUri != null) {
+            viewModel.saveExportedPdfToUri(
+                sourceUri = srcUri,
+                destUri = destUri,
+                successMessage = pdfSavedMsg,
+                failureMessage = pdfSaveFailedMsg
+            )
         }
     }
 
@@ -1806,6 +1828,8 @@ fun BoardScreen(
                         val shareLinkBodyTemplate = stringResource(R.string.share_link_body_template)
 
                         ShareExportGlassPopover(
+                            selectedPdfQuality = uiState.selectedPdfQuality,
+                            onSelectPdfQuality = viewModel::setPdfExportQuality,
                             onShareDriveLink = {
                                 viewModel.shareEditableDriveLink(
                                     activity = context.findBoardHostActivity(),
@@ -1829,13 +1853,25 @@ fun BoardScreen(
                                 }
                             },
                             onExportPdfA4 = {
-                                viewModel.exportBoardPdfA4(solidBgColorArgb = solidBgArgb) { shareUri ->
+                                viewModel.exportBoardPdfA4(
+                                    solidBgColorArgb = solidBgArgb,
+                                    quality = uiState.selectedPdfQuality
+                                ) { shareUri ->
                                     launchAndroidShareFileSheet(
                                         context = context,
                                         uri = shareUri,
                                         mimeType = "application/pdf",
                                         title = uiState.title
                                     )
+                                }
+                            },
+                            onSavePdf = {
+                                viewModel.exportBoardPdfForSave(
+                                    solidBgColorArgb = solidBgArgb,
+                                    quality = uiState.selectedPdfQuality
+                                ) { cacheUri, suggestedFileName ->
+                                    pendingSavePdfUri = cacheUri
+                                    savePdfLauncher.launch(suggestedFileName)
                                 }
                             }
                         )
@@ -2033,15 +2069,77 @@ fun BoardScreen(
                     }
                 }
 
-                // 6. SUBTLE "SAVED" & STATUS LIQUID GLASS INDICATOR (Bottom-center above gesture bar)
+                // 6. SUBTLE "SAVED" / STATUS / PDF EXPORT PROGRESS LIQUID GLASS INDICATOR
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .windowInsetsPadding(WindowInsets.navigationBars)
                         .padding(bottom = 16.dp)
                 ) {
+                    val exportProgress = uiState.pdfExportProgress
                     AnimatedVisibility(
-                        visible = uiState.showSavedBadge || uiState.toastMessage != null,
+                        visible = exportProgress != null,
+                        enter = fadeIn() + scaleIn(initialScale = 0.90f),
+                        exit = fadeOut() + scaleOut(targetScale = 0.90f)
+                    ) {
+                        val p = exportProgress ?: return@AnimatedVisibility
+                        val stageText = when (p.stage) {
+                            com.savindu.slate.data.SlateExportManager.PdfExportStage.MEASURING ->
+                                stringResource(R.string.pdf_progress_measuring)
+                            com.savindu.slate.data.SlateExportManager.PdfExportStage.PREPARING_IMAGES ->
+                                if (p.totalItems > 0) {
+                                    stringResource(R.string.pdf_progress_images_count, p.currentItem, p.totalItems)
+                                } else {
+                                    stringResource(R.string.pdf_progress_images)
+                                }
+                            com.savindu.slate.data.SlateExportManager.PdfExportStage.DRAWING ->
+                                stringResource(R.string.pdf_progress_drawing)
+                            com.savindu.slate.data.SlateExportManager.PdfExportStage.WRITING ->
+                                stringResource(R.string.pdf_progress_writing)
+                        }
+                        val pct = (p.fraction.coerceIn(0f, 1f) * 100f).roundToInt()
+                        GlassCapsule(
+                            cornerRadius = 22.dp,
+                            isMenu = true,
+                            modifier = Modifier
+                                .widthIn(min = 210.dp, max = 290.dp)
+                                .testTag("pdf_export_progress_pill")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stageText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.textPrimary
+                                    )
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { p.fraction.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(CircleShape),
+                                    color = palette.textPrimary,
+                                    trackColor = palette.textPrimary.copy(alpha = 0.16f)
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = exportProgress == null && (uiState.showSavedBadge || uiState.toastMessage != null),
                         enter = fadeIn() + scaleIn(initialScale = 0.90f),
                         exit = fadeOut() + scaleOut(targetScale = 0.90f)
                     ) {

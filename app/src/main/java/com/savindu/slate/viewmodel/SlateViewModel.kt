@@ -247,7 +247,9 @@ data class BoardUiState(
     // Feedback indicators
     val showSavedBadge: Boolean = false,
     val toastMessage: String? = null,
-    val isExporting: Boolean = false
+    val isExporting: Boolean = false,
+    val selectedPdfQuality: SlateExportManager.PdfImageQuality = SlateExportManager.PdfImageQuality.HIGH_180,
+    val pdfExportProgress: SlateExportManager.PdfExportProgress? = null
 ) {
     val hasLassoSelection: Boolean
         get() = selectedStrokeIds.isNotEmpty() ||
@@ -2978,29 +2980,96 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setPdfExportQuality(quality: SlateExportManager.PdfImageQuality) {
+        _boardState.update { it.copy(selectedPdfQuality = quality) }
+    }
+
     /**
-     * Share Option 2: Exports the current slate as a multi-page ISO A4 PDF (`595 x 842` pt)
-     * and delivers a shareable [Uri].
+     * Share Option 2: Exports the current drawing board as a **one-page** vector PDF
+     * with one-by-one image decoding at [quality] and progress updates, then delivers
+     * a shareable [FileProvider] Uri.
      */
     fun exportBoardPdfA4(
         solidBgColorArgb: Int,
+        quality: SlateExportManager.PdfImageQuality = _boardState.value.selectedPdfQuality,
         onReady: (Uri) -> Unit
+    ) {
+        exportBoardSinglePagePdfInternal(
+            solidBgColorArgb = solidBgColorArgb,
+            quality = quality
+        ) { uri, _ ->
+            onReady(uri)
+        }
+    }
+
+    /**
+     * Exports the current drawing board as a **one-page** vector PDF to cache and delivers
+     * both the cached [FileProvider] Uri and suggested file name for `CreateDocument`.
+     */
+    fun exportBoardPdfForSave(
+        solidBgColorArgb: Int,
+        quality: SlateExportManager.PdfImageQuality = _boardState.value.selectedPdfQuality,
+        onReady: (Uri, String) -> Unit
+    ) {
+        exportBoardSinglePagePdfInternal(
+            solidBgColorArgb = solidBgColorArgb,
+            quality = quality,
+            onReady = onReady
+        )
+    }
+
+    private fun exportBoardSinglePagePdfInternal(
+        solidBgColorArgb: Int,
+        quality: SlateExportManager.PdfImageQuality,
+        onReady: (Uri, String) -> Unit
     ) {
         val s = _boardState.value
         if (s.isExporting || s.slateId.isBlank()) return
-        _boardState.update { it.copy(isExporting = true, activePopover = ActivePopover.NONE) }
+        _boardState.update {
+            it.copy(
+                isExporting = true,
+                activePopover = ActivePopover.NONE,
+                selectedPdfQuality = quality,
+                pdfExportProgress = SlateExportManager.PdfExportProgress(
+                    stage = SlateExportManager.PdfExportStage.MEASURING,
+                    fraction = 0.04f
+                )
+            )
+        }
         viewModelScope.launch {
             saveCurrentBoardInternal(showBadge = false)
             val doc = buildCurrentBoardDocumentSnapshot()
-            val uri = repository.exportPdfA4ToShareUri(
+            val result = repository.exportBoardSinglePagePdfToShareUri(
                 document = doc,
                 isDarkCanvas = _homeState.value.darkMode,
-                solidBackgroundArgb = solidBgColorArgb
+                solidBackgroundArgb = solidBgColorArgb,
+                imageQuality = quality,
+                onProgress = { progress ->
+                    _boardState.update { state ->
+                        if (state.isExporting) state.copy(pdfExportProgress = progress) else state
+                    }
+                }
             )
-            _boardState.update { it.copy(isExporting = false) }
-            if (uri != null) {
-                onReady(uri)
+            _boardState.update { it.copy(isExporting = false, pdfExportProgress = null) }
+            if (result != null) {
+                onReady(result.first, result.second)
             }
+        }
+    }
+
+    /**
+     * Copies a cached single-page PDF [sourceUri] to the user-selected destination [destUri]
+     * from the system file picker (`CreateDocument`).
+     */
+    fun saveExportedPdfToUri(
+        sourceUri: Uri,
+        destUri: Uri,
+        successMessage: String,
+        failureMessage: String
+    ) {
+        viewModelScope.launch {
+            val saved = repository.copyExportedPdfToUri(sourceUri, destUri)
+            showToast(if (saved) successMessage else failureMessage)
         }
     }
 

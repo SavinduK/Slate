@@ -58,8 +58,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.savindu.slate.data.SlateExportManager
 import com.example.R
 import com.savindu.slate.model.DefaultColorSwatches
 import com.savindu.slate.model.EraserMode
@@ -976,16 +980,20 @@ fun ImportImageGlassPopover(
 }
 
 /**
- * Multi-Format Share & Export Liquid Glass Popover:
+ * Multi-Format Share & Export Liquid Glass Popover for drawing boards:
  * 1. Original file format (`.slate` with embedded image assets)
- * 2. PDF document (ISO A4 pages)
+ * 2. One-page vector PDF with image quality selector (`120 DPI`, `180 DPI`, `Original`),
+ *    plus **Share PDF** (`FileProvider` + `ACTION_SEND`) and **Save PDF** (`CreateDocument`).
  * 3. Share link (collaborators with the link can edit the same file in Google Drive)
  */
 @Composable
 fun ShareExportGlassPopover(
+    selectedPdfQuality: SlateExportManager.PdfImageQuality = SlateExportManager.PdfImageQuality.HIGH_180,
+    onSelectPdfQuality: (SlateExportManager.PdfImageQuality) -> Unit = {},
     onShareDriveLink: () -> Unit,
     onExportOriginalSlate: () -> Unit,
-    onExportPdfA4: () -> Unit
+    onExportPdfA4: () -> Unit,
+    onSavePdf: () -> Unit = {}
 ) {
     val palette = LocalSlatePalette.current
 
@@ -1008,13 +1016,12 @@ fun ShareExportGlassPopover(
             onClick = onExportOriginalSlate
         )
 
-        // 2. Share as PDF (A4 size pages)
-        ShareFormatOptionCard(
-            icon = SlateIconType.PDF_DOC,
-            title = stringResource(R.string.share_option_pdf_a4),
-            subtitle = stringResource(R.string.share_option_pdf_a4_sub),
-            testTag = "share_pdf_a4_button",
-            onClick = onExportPdfA4
+        // 2. One-page vector PDF (120 DPI / 180 DPI / Original + Share / Save)
+        SinglePagePdfExportCard(
+            selectedQuality = selectedPdfQuality,
+            onSelectQuality = onSelectPdfQuality,
+            onSharePdf = onExportPdfA4,
+            onSavePdf = onSavePdf
         )
 
         // 3. Share Link (User with the link can edit the same file in Google Drive)
@@ -1024,6 +1031,205 @@ fun ShareExportGlassPopover(
             subtitle = stringResource(R.string.share_option_drive_link_sub),
             testTag = "share_drive_link_button",
             onClick = onShareDriveLink
+        )
+    }
+}
+
+@Composable
+private fun SinglePagePdfExportCard(
+    selectedQuality: SlateExportManager.PdfImageQuality,
+    onSelectQuality: (SlateExportManager.PdfImageQuality) -> Unit,
+    onSharePdf: () -> Unit,
+    onSavePdf: () -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    val shape = RoundedCornerShape(20.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (palette.isDark) 0.09f else 0.18f))
+            .border(1.dp, Color.White.copy(alpha = 0.40f), shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(palette.glassBubbleActive),
+                contentAlignment = Alignment.Center
+            ) {
+                SlateVectorIcon(
+                    icon = SlateIconType.PDF_DOC,
+                    contentDescription = null,
+                    size = 20.dp,
+                    tint = palette.iconTint
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.share_option_pdf_single),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = palette.textPrimary
+                )
+                Text(
+                    text = stringResource(R.string.share_option_pdf_single_sub),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary
+                )
+            }
+        }
+
+        // Image quality selector chips (120 DPI / 180 DPI / Original)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = stringResource(R.string.pdf_quality_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PdfQualityChip(
+                    label = stringResource(R.string.pdf_quality_120),
+                    selected = selectedQuality == SlateExportManager.PdfImageQuality.STANDARD_120,
+                    testTag = "pdf_quality_120_button",
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectQuality(SlateExportManager.PdfImageQuality.STANDARD_120) }
+                )
+                PdfQualityChip(
+                    label = stringResource(R.string.pdf_quality_180),
+                    selected = selectedQuality == SlateExportManager.PdfImageQuality.HIGH_180,
+                    testTag = "pdf_quality_180_button",
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectQuality(SlateExportManager.PdfImageQuality.HIGH_180) }
+                )
+                PdfQualityChip(
+                    label = stringResource(R.string.pdf_quality_original),
+                    selected = selectedQuality == SlateExportManager.PdfImageQuality.ORIGINAL,
+                    testTag = "pdf_quality_original_button",
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectQuality(SlateExportManager.PdfImageQuality.ORIGINAL) }
+                )
+            }
+        }
+
+        // Delivery actions: Share (ACTION_SEND via FileProvider) or Save (CreateDocument picker)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PdfDeliveryButton(
+                label = stringResource(R.string.pdf_action_share),
+                primary = true,
+                testTag = "share_pdf_a4_button",
+                modifier = Modifier.weight(1f),
+                onClick = onSharePdf
+            )
+            PdfDeliveryButton(
+                label = stringResource(R.string.pdf_action_save),
+                primary = false,
+                testTag = "save_pdf_button",
+                modifier = Modifier.weight(1f),
+                onClick = onSavePdf
+            )
+        }
+    }
+}
+
+@Composable
+private fun PdfQualityChip(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    val bgColor = if (selected) {
+        palette.glassBubbleActive
+    } else {
+        Color.White.copy(alpha = if (palette.isDark) 0.06f else 0.14f)
+    }
+    val borderColor = if (selected) {
+        palette.textPrimary.copy(alpha = 0.28f)
+    } else {
+        Color.White.copy(alpha = 0.34f)
+    }
+    Box(
+        modifier = modifier
+            .testTag(testTag)
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+            .semantics { this.selected = selected }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            ),
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun PdfDeliveryButton(
+    label: String,
+    primary: Boolean,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    val bgColor = if (primary) {
+        palette.textPrimary
+    } else {
+        Color.White.copy(alpha = if (palette.isDark) 0.12f else 0.28f)
+    }
+    val contentColor = if (primary) {
+        if (palette.isDark) Color(0xFF12151C) else Color.White
+    } else {
+        palette.textPrimary
+    }
+    Box(
+        modifier = modifier
+            .testTag(testTag)
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(
+                width = 1.dp,
+                color = if (primary) Color.Transparent else Color.White.copy(alpha = 0.44f),
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
