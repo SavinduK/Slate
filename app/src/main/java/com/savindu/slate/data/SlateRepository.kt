@@ -201,6 +201,7 @@ class SlateRepository(private val context: Context) {
         private const val NOTE_DOCS_MAGIC_V3 = -0x534E4F53
         private const val NOTE_DOCS_MAGIC_V4 = -0x534E4F52
         private const val PREFS_MAGIC = 0x53505246 // "SPRF"
+        private const val PREFS_MAGIC_V2 = 0x53505232 // "SPR2"
         private const val FOLDERS_MAGIC = 0x53464C44 // "SFLD"
         private const val FOLDERS_VERSION = 1
 
@@ -676,7 +677,9 @@ class SlateRepository(private val context: Context) {
         val favouritesVerticalBias: Float = 0.5f,
         val sPenHoldToErase: Boolean = true,
         val activePenType: PenType = PenType.PEN,
-        val autoStraightenLines: Boolean = false
+        val autoStraightenLines: Boolean = false,
+        val showHorizontalToolbar: Boolean = true,
+        val horizontalToolbarCollapsed: Boolean = false
     )
 
     private fun resolveExistingSlateFileUnlocked(slateId: String): File? {
@@ -770,7 +773,11 @@ class SlateRepository(private val context: Context) {
         }
         return try {
             DataInputStream(BufferedInputStream(FileInputStream(prefsFile))).use { inp ->
-                if (inp.readInt() != PREFS_MAGIC) throw IllegalStateException("Bad prefs magic")
+                val magic = inp.readInt()
+                if (magic != PREFS_MAGIC && magic != PREFS_MAGIC_V2) {
+                    throw IllegalStateException("Bad prefs magic")
+                }
+                val isV2 = magic == PREFS_MAGIC_V2
                 val darkFlag = inp.readByte().toInt()
                 val darkOverride = when (darkFlag) {
                     1 -> true
@@ -852,16 +859,37 @@ class SlateRepository(private val context: Context) {
                 } catch (_: Exception) {
                 }
 
-                if (inp.available() >= 2) {
-                    try {
-                        inp.readBoolean()
+                var autoStraighten = false
+                var showHorizontalToolbar = true
+                var horizontalToolbarCollapsed = false
+                if (isV2) {
+                    autoStraighten = try {
+                        if (inp.available() > 0) inp.readBoolean() else false
                     } catch (_: Exception) {
+                        false
                     }
-                }
-                val autoStraighten = try {
-                    if (inp.available() > 0) inp.readBoolean() else false
-                } catch (_: Exception) {
-                    false
+                    showHorizontalToolbar = try {
+                        if (inp.available() > 0) inp.readBoolean() else true
+                    } catch (_: Exception) {
+                        true
+                    }
+                    horizontalToolbarCollapsed = try {
+                        if (inp.available() > 0) inp.readBoolean() else false
+                    } catch (_: Exception) {
+                        false
+                    }
+                } else {
+                    if (inp.available() >= 2) {
+                        try {
+                            inp.readBoolean()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    autoStraighten = try {
+                        if (inp.available() > 0) inp.readBoolean() else false
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
 
                 val validFavs = if (rawCount in 0..12) favs else DefaultFavourites
@@ -882,7 +910,9 @@ class SlateRepository(private val context: Context) {
                     favouritesVerticalBias = favouritesVerticalBias,
                     sPenHoldToErase = sPenHoldToErase,
                     activePenType = activePenType,
-                    autoStraightenLines = autoStraighten
+                    autoStraightenLines = autoStraighten,
+                    showHorizontalToolbar = showHorizontalToolbar,
+                    horizontalToolbarCollapsed = horizontalToolbarCollapsed
                 )
             }
         } catch (_: Exception) {
@@ -895,7 +925,7 @@ class SlateRepository(private val context: Context) {
             try {
                 val tmp = File(context.filesDir, "slate_prefs.tmp")
                 DataOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { out ->
-                    out.writeInt(PREFS_MAGIC)
+                    out.writeInt(PREFS_MAGIC_V2)
                     val darkByte = when (prefs.darkModeOverride) {
                         true -> 1
                         false -> 0
@@ -924,6 +954,8 @@ class SlateRepository(private val context: Context) {
                         out.writeUTF(f.penType.name)
                     }
                     out.writeBoolean(prefs.autoStraightenLines)
+                    out.writeBoolean(prefs.showHorizontalToolbar)
+                    out.writeBoolean(prefs.horizontalToolbarCollapsed)
                 }
                 tmp.renameTo(prefsFile)
             } catch (_: Exception) {

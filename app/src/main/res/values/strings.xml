@@ -140,6 +140,12 @@
     <string name="lock_vertical_scroll">Vertical scroll lock</string>
     <string name="scroll_status_locked">Locked</string>
     <string name="scroll_status_unlocked">Off</string>
+    <string name="toolbar_section">Toolbar</string>
+    <string name="horizontal_toolbar_title">Horizontal toolbar</string>
+    <string name="toolbar_status_on">On</string>
+    <string name="toolbar_status_off">Off</string>
+    <string name="collapse_horizontal_toolbar">Collapse toolbar</string>
+    <string name="expand_horizontal_toolbar">Expand toolbar</string>
 
     <!-- Zoom Lock (2-Finger Scroll Only) & Multi-Format Share Options -->
     <string name="zoom_lock_enable">Lock zoom and enable two-finger scroll only</string>

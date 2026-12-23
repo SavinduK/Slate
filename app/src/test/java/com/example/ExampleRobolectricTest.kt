@@ -1797,6 +1797,39 @@ class ExampleRobolectricTest {
         assertFalse("Deleting text note should delete its .txt file", txtFile.exists())
         assertFalse(binaryFile.exists())
     }
+
+    @Test
+    fun `horizontal toolbar visibility and collapse state persist in preferences`() = runTest {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = SlateRepository(app)
+
+        repo.savePreferences(
+            SlateRepository.AppPreferences(
+                darkModeOverride = false,
+                favourites = com.savindu.slate.model.DefaultFavourites,
+                activeFavouriteIndex = 0,
+                handDrawEnabled = false,
+                autoStraightenLines = true,
+                showHorizontalToolbar = false,
+                horizontalToolbarCollapsed = true
+            )
+        )
+        val loadedOff = repo.loadPreferences()
+        assertTrue(loadedOff.autoStraightenLines)
+        assertFalse(loadedOff.showHorizontalToolbar)
+        assertTrue(loadedOff.horizontalToolbarCollapsed)
+
+        repo.savePreferences(
+            loadedOff.copy(
+                showHorizontalToolbar = true,
+                horizontalToolbarCollapsed = false
+            )
+        )
+        val loadedOn = repo.loadPreferences()
+        assertTrue(loadedOn.autoStraightenLines)
+        assertTrue(loadedOn.showHorizontalToolbar)
+        assertFalse(loadedOn.horizontalToolbarCollapsed)
+    }
 }
 
 

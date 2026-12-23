@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -614,7 +616,8 @@ fun SlidingToolGlassCapsule(
     icons: List<Pair<SlateIconType, String>>,
     testTags: List<String>,
     onToolTapped: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trailingContent: (@Composable () -> Unit)? = null
 ) {
     val palette = LocalSlatePalette.current
     val itemSlotSize = 48.dp
@@ -633,90 +636,106 @@ fun SlidingToolGlassCapsule(
         modifier = modifier,
         cornerRadius = 999.dp
     ) {
-        Box(modifier = Modifier.padding(pad)) {
-            // Sliding lighter clear glass bubble (white at 22% alpha + own specular rim highlight)
-            Box(
-                modifier = Modifier
-                    .offset(x = bubbleOffsetX)
-                    .size(itemSlotSize)
-                    .clip(CircleShape)
-                    .background(palette.glassBubbleActive)
-                    .drawWithContent {
-                        // Top 40% curved inner sheen on the bubble
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.20f),
-                                    Color.Transparent
-                                ),
-                                startY = 0f,
-                                endY = size.height * 0.45f
+        Row(
+            modifier = Modifier.padding(pad),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                // Sliding lighter clear glass bubble (white at 22% alpha + own specular rim highlight)
+                Box(
+                    modifier = Modifier
+                        .offset(x = bubbleOffsetX)
+                        .size(itemSlotSize)
+                        .clip(CircleShape)
+                        .background(palette.glassBubbleActive)
+                        .drawWithContent {
+                            // Top 40% curved inner sheen on the bubble
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.20f),
+                                        Color.Transparent
+                                    ),
+                                    startY = 0f,
+                                    endY = size.height * 0.45f
+                                )
                             )
-                        )
-                        drawContent()
-                    }
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.White.copy(alpha = 0.80f),
-                                0.5f to Color.White.copy(alpha = 0.10f),
-                                1.0f to Color.White.copy(alpha = 0.32f)
-                            )
-                        ),
-                        shape = CircleShape
-                    )
-            )
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                icons.forEachIndexed { index, (icon, desc) ->
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val isPressed by interactionSource.collectIsPressedAsState()
-                    val pressScale by animateFloatAsState(
-                        targetValue = if (isPressed) 0.94f else 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "toolPressScale"
-                    )
-                    val pressGlow by animateFloatAsState(
-                        targetValue = if (isPressed) 0.16f else 0f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                        label = "toolPressGlow"
-                    )
-                    val isSelected = index == selectedIndex
-
-                    Box(
-                        modifier = Modifier
-                            .testTag(testTags.getOrElse(index) { "tool_$index" })
-                            .size(itemSlotSize)
-                            .graphicsLayer {
-                                scaleX = pressScale
-                                scaleY = pressScale
-                            }
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = pressGlow))
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = { onToolTapped(index) }
+                            drawContent()
+                        }
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.White.copy(alpha = 0.80f),
+                                    0.5f to Color.White.copy(alpha = 0.10f),
+                                    1.0f to Color.White.copy(alpha = 0.32f)
+                                )
                             ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        SlateVectorIcon(
-                            icon = icon,
-                            contentDescription = desc,
-                            size = 24.dp,
-                            tint = if (isSelected) {
-                                if (palette.isDark) Color.White else Color(0xFF1C1F26)
-                            } else {
-                                palette.iconTint
-                            },
-                            strokeWidthDp = if (isSelected) 1.95.dp else 1.65.dp
+                            shape = CircleShape
                         )
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    icons.forEachIndexed { index, (icon, desc) ->
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val isPressed by interactionSource.collectIsPressedAsState()
+                        val pressScale by animateFloatAsState(
+                            targetValue = if (isPressed) 0.94f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "toolPressScale"
+                        )
+                        val pressGlow by animateFloatAsState(
+                            targetValue = if (isPressed) 0.16f else 0f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                            label = "toolPressGlow"
+                        )
+                        val isSelected = index == selectedIndex
+
+                        Box(
+                            modifier = Modifier
+                                .testTag(testTags.getOrElse(index) { "tool_$index" })
+                                .size(itemSlotSize)
+                                .graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                }
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = pressGlow))
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null,
+                                    onClick = { onToolTapped(index) }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SlateVectorIcon(
+                                icon = icon,
+                                contentDescription = desc,
+                                size = 24.dp,
+                                tint = if (isSelected) {
+                                    if (palette.isDark) Color.White else Color(0xFF1C1F26)
+                                } else {
+                                    palette.iconTint
+                                },
+                                strokeWidthDp = if (isSelected) 1.95.dp else 1.65.dp
+                            )
+                        }
                     }
                 }
+            }
+
+            if (trailingContent != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 2.dp)
+                        .width(1.dp)
+                        .height(24.dp)
+                        .background(palette.iconTint.copy(alpha = 0.16f))
+                )
+                trailingContent()
             }
         }
     }

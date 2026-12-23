@@ -284,6 +284,7 @@ fun SlateAppNavHost(
                 onToggleDarkMode = viewModel::toggleDarkMode,
                 onToggleHandDraw = viewModel::toggleHandDraw,
                 onToggleSPenHoldToErase = viewModel::toggleSPenHoldToErase,
+                onToggleHorizontalToolbar = viewModel::toggleHorizontalToolbar,
                 onToggleSlateBackup = viewModel::toggleSlateBackup,
                 onChangeSlateColor = viewModel::setNoteColorFromHome,
                 onSignInDrive = {

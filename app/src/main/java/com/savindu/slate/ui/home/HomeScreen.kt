@@ -150,6 +150,7 @@ fun HomeScreen(
     onToggleDarkMode: () -> Unit,
     onToggleHandDraw: () -> Unit,
     onToggleSPenHoldToErase: () -> Unit = {},
+    onToggleHorizontalToolbar: () -> Unit = {},
     onSignInDrive: () -> Unit,
     onSyncNow: () -> Unit,
     onSignOutDrive: () -> Unit,
@@ -776,6 +777,11 @@ fun HomeScreen(
                             )
                         }
 
+                        HorizontalToolbarSettingsPill(
+                            enabled = uiState.showHorizontalToolbar,
+                            onClick = onToggleHorizontalToolbar
+                        )
+
                         GlassContextActionPill(
                             icon = if (uiState.darkMode) SlateIconType.SUN else SlateIconType.MOON,
                             label = if (uiState.darkMode) {
@@ -1306,6 +1312,72 @@ private fun SPenHoldEraseSettingsPill(
             Text(
                 text = stringResource(
                     if (enabled) R.string.spen_status_on else R.string.spen_status_off
+                ),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.textPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun HorizontalToolbarSettingsPill(
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalSlatePalette.current
+    val pillShape = RoundedCornerShape(22.dp)
+
+    Row(
+        modifier = Modifier
+            .testTag("home_settings_horizontal_toolbar_toggle")
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clip(pillShape)
+            .background(
+                if (enabled) {
+                    palette.glassBubbleActive
+                } else {
+                    Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.16f)
+                }
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.45f), pillShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SlateVectorIcon(
+            icon = SlateIconType.SLIDERS,
+            contentDescription = null,
+            size = 22.dp,
+            tint = palette.textPrimary
+        )
+
+        Text(
+            text = stringResource(R.string.horizontal_toolbar_title),
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            color = palette.textPrimary,
+            modifier = Modifier.weight(1f)
+        )
+
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(
+                    if (enabled) {
+                        palette.accentGlow.copy(alpha = if (palette.isDark) 0.34f else 0.24f)
+                    } else {
+                        Color.White.copy(alpha = if (palette.isDark) 0.10f else 0.22f)
+                    }
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.42f), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(
+                    if (enabled) R.string.toolbar_status_on else R.string.toolbar_status_off
                 ),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = palette.textPrimary

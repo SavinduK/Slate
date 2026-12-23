@@ -547,12 +547,14 @@ fun BoardSettingsGlassPopover(
     currentTemplate: PageTemplate,
     lockHorizontalScroll: Boolean,
     lockVerticalScroll: Boolean,
+    showHorizontalToolbar: Boolean = true,
     backupEnabled: Boolean = true,
     onNewNoteClick: () -> Unit,
     onShareClick: () -> Unit,
     onOpenTemplatesClick: () -> Unit,
     onToggleHorizontalLock: () -> Unit,
     onToggleVerticalLock: () -> Unit,
+    onToggleHorizontalToolbar: () -> Unit = {},
     onToggleBackup: (() -> Unit)? = null
 ) {
     val palette = LocalSlatePalette.current
@@ -631,12 +633,39 @@ fun BoardSettingsGlassPopover(
             onToggle = onToggleVerticalLock
         )
 
-        // 6. Per-slate Google Drive Backup Toggle
+        // 6. Toolbar Visibility Toggle
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp)
+                .height(1.dp)
+                .background(palette.iconTint.copy(alpha = 0.12f))
+        )
+
+        Text(
+            text = stringResource(R.string.toolbar_section),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.textSecondary
+        )
+
+        ScrollLockToggleRow(
+            icon = SlateIconType.SLIDERS,
+            label = stringResource(R.string.horizontal_toolbar_title),
+            locked = showHorizontalToolbar,
+            onLabel = stringResource(R.string.toolbar_status_on),
+            offLabel = stringResource(R.string.toolbar_status_off),
+            testTag = "settings_horizontal_toolbar_toggle",
+            onToggle = onToggleHorizontalToolbar
+        )
+
+        // 7. Per-slate Google Drive Backup Toggle
         if (onToggleBackup != null) {
             ScrollLockToggleRow(
                 icon = if (backupEnabled) SlateIconType.CLOUD_DONE else SlateIconType.CLOUD_OFF,
                 label = stringResource(R.string.slate_backup_title),
                 locked = backupEnabled,
+                onLabel = stringResource(R.string.toolbar_status_on),
+                offLabel = stringResource(R.string.toolbar_status_off),
                 testTag = "settings_slate_backup_toggle",
                 onToggle = onToggleBackup
             )
@@ -708,6 +737,8 @@ private fun ScrollLockToggleRow(
     label: String,
     locked: Boolean,
     testTag: String,
+    onLabel: String = stringResource(R.string.scroll_status_locked),
+    offLabel: String = stringResource(R.string.scroll_status_unlocked),
     onToggle: () -> Unit
 ) {
     val palette = LocalSlatePalette.current
@@ -766,11 +797,7 @@ private fun ScrollLockToggleRow(
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
             Text(
-                text = if (locked) {
-                    stringResource(R.string.scroll_status_locked)
-                } else {
-                    stringResource(R.string.scroll_status_unlocked)
-                },
+                text = if (locked) onLabel else offLabel,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = if (locked) accentBlue else palette.textSecondary
             )

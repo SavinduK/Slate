@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -22,10 +23,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -1522,12 +1526,15 @@ fun BoardScreen(
                                 modifier = Modifier.align(Alignment.CenterStart)
                             )
 
-                            TopCenterToolsCapsule(
+                            CollapsibleHorizontalToolsBar(
+                                visible = uiState.showHorizontalToolbar,
+                                collapsed = uiState.horizontalToolbarCollapsed,
                                 activeTool = uiState.activeTool,
                                 activePenType = uiState.penType,
                                 activeShapeKind = uiState.activeShapeKind,
                                 selectionMode = uiState.selectionMode,
                                 onToolTapped = viewModel::onToolTapped,
+                                onToggleCollapsed = viewModel::toggleHorizontalToolbarCollapsed,
                                 modifier = Modifier.align(Alignment.Center)
                             )
 
@@ -1608,12 +1615,15 @@ fun BoardScreen(
                             )
                         }
 
-                        TopCenterToolsCapsule(
+                        CollapsibleHorizontalToolsBar(
+                            visible = uiState.showHorizontalToolbar,
+                            collapsed = uiState.horizontalToolbarCollapsed,
                             activeTool = uiState.activeTool,
                             activePenType = uiState.penType,
                             activeShapeKind = uiState.activeShapeKind,
                             selectionMode = uiState.selectionMode,
-                            onToolTapped = viewModel::onToolTapped
+                            onToolTapped = viewModel::onToolTapped,
+                            onToggleCollapsed = viewModel::toggleHorizontalToolbarCollapsed
                         )
 
                         AnimatedVisibility(
@@ -1634,7 +1644,7 @@ fun BoardScreen(
                 }
 
                 // 4. LIQUID GLASS POPOVERS (Morphing smoothly below the top capsules)
-                val topPopoverPadding = if (isWideScreen) 74.dp else 132.dp
+                val topPopoverPadding = if (isWideScreen || !uiState.showHorizontalToolbar) 74.dp else 132.dp
 
                 val penPresetFavIdx = uiState.matchingFavouriteIndex(
                     com.savindu.slate.model.ToolPreset(
@@ -1799,6 +1809,7 @@ fun BoardScreen(
                             currentTemplate = uiState.pageTemplate,
                             lockHorizontalScroll = uiState.lockHorizontalScroll,
                             lockVerticalScroll = uiState.lockVerticalScroll,
+                            showHorizontalToolbar = uiState.showHorizontalToolbar,
                             backupEnabled = uiState.backupEnabled,
                             onNewNoteClick = {
                                 viewModel.dismissPopoversAndSelections()
@@ -1814,6 +1825,7 @@ fun BoardScreen(
                             },
                             onToggleHorizontalLock = viewModel::toggleHorizontalScrollLock,
                             onToggleVerticalLock = viewModel::toggleVerticalScrollLock,
+                            onToggleHorizontalToolbar = viewModel::toggleHorizontalToolbar,
                             onToggleBackup = viewModel::toggleCurrentSlateBackup
                         )
                     }
@@ -1913,7 +1925,9 @@ fun BoardScreen(
                     val leftDockXPx = edgeMarginPx
                     val rightDockXPx = (containerWidthPx - barWidthPx - edgeMarginPx)
                         .coerceAtLeast(edgeMarginPx)
-                    val minTopYPx = with(density) { (if (isWideScreen) 76.dp else 132.dp).toPx() }
+                    val minTopYPx = with(density) {
+                        (if (isWideScreen || !uiState.showHorizontalToolbar) 76.dp else 132.dp).toPx()
+                    }
 
                     val effectiveOnLeft = if (isDraggingFavBar) {
                         (dragFavXPx + barWidthPx * 0.5f) < (containerWidthPx * 0.5f)
@@ -2333,14 +2347,127 @@ private fun TopLeftBackAndTitleRow(
 }
 
 @Composable
+private fun CollapsibleHorizontalToolsBar(
+    visible: Boolean,
+    collapsed: Boolean,
+    activeTool: ToolType,
+    activePenType: PenType,
+    activeShapeKind: ShapeKind,
+    selectionMode: SelectionMode,
+    onToolTapped: (ToolType) -> Unit,
+    onToggleCollapsed: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalSlatePalette.current
+    val activeToolIcon = when (activeTool) {
+        ToolType.PEN -> penTypeToIcon(activePenType)
+        ToolType.ERASER -> SlateIconType.ERASER
+        ToolType.HIGHLIGHTER -> SlateIconType.HIGHLIGHTER
+        ToolType.TEXT -> SlateIconType.TEXT
+        ToolType.SHAPE -> shapeKindToIcon(activeShapeKind)
+        ToolType.SELECT -> if (selectionMode == SelectionMode.RECTANGLE) {
+            SlateIconType.SELECT_RECT
+        } else {
+            SlateIconType.SELECT
+        }
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+            expandVertically(expandFrom = Alignment.Top) +
+            scaleIn(initialScale = 0.92f),
+        exit = fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+            shrinkVertically(shrinkTowards = Alignment.Top) +
+            scaleOut(targetScale = 0.92f)
+    ) {
+        AnimatedContent(
+            targetState = collapsed,
+            transitionSpec = {
+                (fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+                    scaleIn(initialScale = 0.90f, animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)))
+                    .togetherWith(
+                        fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+                            scaleOut(targetScale = 0.90f)
+                    )
+            },
+            contentAlignment = Alignment.Center,
+            label = "horizontalToolbarCollapse"
+        ) { isCollapsed ->
+            if (isCollapsed) {
+                GlassCapsule(
+                    cornerRadius = 999.dp,
+                    modifier = Modifier
+                        .testTag("expand_horizontal_toolbar_button")
+                        .clickable(onClick = onToggleCollapsed)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(palette.glassBubbleActive)
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = if (palette.isDark) 0.28f else 0.60f),
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SlateVectorIcon(
+                                icon = activeToolIcon,
+                                contentDescription = null,
+                                size = 21.dp,
+                                tint = palette.textPrimary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SlateVectorIcon(
+                                icon = SlateIconType.CHEVRON_DOWN,
+                                contentDescription = stringResource(R.string.expand_horizontal_toolbar),
+                                size = 18.dp,
+                                tint = palette.iconTint
+                            )
+                        }
+                    }
+                }
+            } else {
+                TopCenterToolsCapsule(
+                    activeTool = activeTool,
+                    activePenType = activePenType,
+                    activeShapeKind = activeShapeKind,
+                    selectionMode = selectionMode,
+                    onToolTapped = onToolTapped,
+                    onCollapseClick = onToggleCollapsed,
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun TopCenterToolsCapsule(
     activeTool: ToolType,
     activePenType: PenType,
     activeShapeKind: ShapeKind,
     selectionMode: SelectionMode,
     onToolTapped: (ToolType) -> Unit,
+    onCollapseClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalSlatePalette.current
     val tools = listOf(
         ToolType.PEN,
         ToolType.ERASER,
@@ -2381,6 +2508,28 @@ private fun TopCenterToolsCapsule(
             "tool_select_button"
         ),
         onToolTapped = { idx -> onToolTapped(tools[idx]) },
+        trailingContent = if (onCollapseClick != null) {
+            {
+                Box(
+                    modifier = Modifier
+                        .testTag("collapse_horizontal_toolbar_button")
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onCollapseClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SlateVectorIcon(
+                        icon = SlateIconType.CHEVRON_DOWN,
+                        contentDescription = stringResource(R.string.collapse_horizontal_toolbar),
+                        size = 18.dp,
+                        tint = palette.iconTint,
+                        modifier = Modifier.graphicsLayer { rotationZ = 180f }
+                    )
+                }
+            }
+        } else {
+            null
+        },
         modifier = modifier.testTag("top_center_tools_capsule")
     )
 }

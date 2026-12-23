@@ -78,6 +78,7 @@ data class HomeUiState(
     val handDrawEnabled: Boolean = false,
     val isSamsungDevice: Boolean = SlateViewModel.checkIsSamsungDevice(),
     val sPenHoldToErase: Boolean = true,
+    val showHorizontalToolbar: Boolean = true,
     val driveSync: DriveSyncUiState = DriveSyncUiState(),
     val toastMessage: String? = null
 ) {
@@ -201,6 +202,8 @@ data class BoardUiState(
     val isCustomizingFavourites: Boolean = false,
     val favouritesOnLeft: Boolean = false,
     val favouritesVerticalBias: Float = 0.5f,
+    val showHorizontalToolbar: Boolean = true,
+    val horizontalToolbarCollapsed: Boolean = false,
 
     // Samsung S-Pen side button action
     val isSamsungDevice: Boolean = SlateViewModel.checkIsSamsungDevice(),
@@ -373,7 +376,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         darkMode = isDark,
                         handDrawEnabled = prefs.handDrawEnabled,
                         isSamsungDevice = isSamsung,
-                        sPenHoldToErase = prefs.sPenHoldToErase
+                        sPenHoldToErase = prefs.sPenHoldToErase,
+                        showHorizontalToolbar = prefs.showHorizontalToolbar
                     )
                 }
                 _boardState.update { state ->
@@ -384,6 +388,8 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                         activeFavouriteIndex = prefs.activeFavouriteIndex,
                         favouritesOnLeft = prefs.favouritesOnLeft,
                         favouritesVerticalBias = prefs.favouritesVerticalBias,
+                        showHorizontalToolbar = prefs.showHorizontalToolbar,
+                        horizontalToolbarCollapsed = prefs.horizontalToolbarCollapsed,
                         isSamsungDevice = isSamsung,
                         sPenHoldToErase = prefs.sPenHoldToErase,
                         fingerDraws = prefs.handDrawEnabled,
@@ -750,10 +756,49 @@ class SlateViewModel(application: Application) : AndroidViewModel(application) {
                     favouritesVerticalBias = b.favouritesVerticalBias,
                     sPenHoldToErase = h.sPenHoldToErase,
                     activePenType = b.penType,
-                    autoStraightenLines = b.autoStraightenLines
+                    autoStraightenLines = b.autoStraightenLines,
+                    showHorizontalToolbar = b.showHorizontalToolbar,
+                    horizontalToolbarCollapsed = b.horizontalToolbarCollapsed
                 )
             )
         }
+    }
+
+    fun toggleHorizontalToolbar() {
+        val next = !_boardState.value.showHorizontalToolbar
+        _homeState.update { it.copy(showHorizontalToolbar = next) }
+        _boardState.update { state ->
+            val dismissToolPopover = !next && state.activePopover in setOf(
+                ActivePopover.PEN,
+                ActivePopover.ERASER,
+                ActivePopover.HIGHLIGHTER,
+                ActivePopover.TEXT,
+                ActivePopover.SHAPE
+            )
+            state.copy(
+                showHorizontalToolbar = next,
+                activePopover = if (dismissToolPopover) ActivePopover.NONE else state.activePopover
+            )
+        }
+        persistPrefs()
+    }
+
+    fun toggleHorizontalToolbarCollapsed() {
+        val next = !_boardState.value.horizontalToolbarCollapsed
+        _boardState.update { state ->
+            val dismissToolPopover = next && state.activePopover in setOf(
+                ActivePopover.PEN,
+                ActivePopover.ERASER,
+                ActivePopover.HIGHLIGHTER,
+                ActivePopover.TEXT,
+                ActivePopover.SHAPE
+            )
+            state.copy(
+                horizontalToolbarCollapsed = next,
+                activePopover = if (dismissToolPopover) ActivePopover.NONE else state.activePopover
+            )
+        }
+        persistPrefs()
     }
 
     fun toggleAutoStraighten() {

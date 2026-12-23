@@ -68,12 +68,32 @@ class NotesUiRobolectricTest {
             composeRule.onAllNodesWithTag("selection_mode_toggle_bar").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Board Settings has NO color swatches; Share popover has NO PNG option
+        // Horizontal toolbar collapses to compact pill and expands back out
+        composeRule.onNodeWithTag("collapse_horizontal_toolbar_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("expand_horizontal_toolbar_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithTag("top_center_tools_capsule", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("expand_horizontal_toolbar_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("top_center_tools_capsule").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Board Settings has NO color swatches; Horizontal toolbar toggle hides & shows toolbar; Share popover has NO PNG option
         composeRule.onNodeWithTag("board_settings_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("board_settings_share_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodes(hasTestTagPrefix("board_popover_color_"), useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("settings_horizontal_toolbar_toggle").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("top_center_tools_capsule").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onAllNodesWithTag("expand_horizontal_toolbar_button", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("settings_horizontal_toolbar_toggle").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("top_center_tools_capsule").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("board_settings_share_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("share_original_slate_button").fetchSemanticsNodes().isNotEmpty()
